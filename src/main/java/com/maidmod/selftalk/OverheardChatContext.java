@@ -112,10 +112,13 @@ public final class OverheardChatContext {
     /**
      * 正常玩家与女仆聊天时的有效偷听背景块（所有尚未摘要退出的有效原文）。
      * <p>
-     * 该路径不受自动聊天 FULL／COMPACT／RETRIEVAL 模式影响，也不因总开关关闭而停止读取；
+     * 该路径不受自动聊天 FULL／COMPACT／RETRIEVAL 模式影响；偷听开关关闭时直接返回空串；
      * 不抽注入概率、不召回近期锚点、不新增档案。
      */
     public static String effectiveBlock(EntityMaid maid, boolean chinese) {
+        if (!Config.OVERHEARD_ENABLED.get()) {
+            return StringUtils.EMPTY;
+        }
         MinecraftServer server = maid.level().getServer();
         OverheardChatStore store = OverheardChatSavedData.storeOf(server);
         if (store == null) {
