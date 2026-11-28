@@ -110,33 +110,6 @@ public final class SegmentTags {
     }
 
     /**
-     * 只移除完整的偷听背景段，保留同一消息里的主人聊天、自话、工具与普通正文。
-     * <p>
-     * 只认本 mod 注入的精确开闭标签；找不到闭合标签时原样保留，避免把无关内容截掉。
-     */
-    public static String stripOverheardSegment(String text) {
-        if (text == null || text.isEmpty() || !text.contains(OVERHEARD_OPEN)) {
-            return text;
-        }
-        StringBuilder result = new StringBuilder(text.length());
-        int cursor = 0;
-        while (true) {
-            int open = text.indexOf(OVERHEARD_OPEN, cursor);
-            if (open < 0) {
-                result.append(text, cursor, text.length());
-                return result.toString();
-            }
-            int close = text.indexOf(OVERHEARD_CLOSE, open + OVERHEARD_OPEN.length());
-            if (close < 0) {
-                result.append(text, cursor, text.length());
-                return result.toString();
-            }
-            result.append(text, cursor, open);
-            cursor = close + OVERHEARD_CLOSE.length();
-        }
-    }
-
-    /**
      * 原地剥离 {@link ResponseChat} 的两个 public 可变字段（chatText/ttsText）。
      * <p>
      * 调用点必须早于所有持久化/展示：LLMCallback.onSuccess HEAD（mixin）
