@@ -45,6 +45,7 @@ public final class RequestLifecycleTest {
         playerSourceSurvivesCopyAndRebuild();
         ownerMessagePreservesContentAndMetadata();
         ownerMessageSkipsInternalNonUserAndBlank();
+        overheardSegmentStripIsScoped();
         System.out.println("RequestLifecycleTest: all " + checks + " checks passed");
     }
 
@@ -333,6 +334,20 @@ public final class RequestLifecycleTest {
                     user.role(), blank, 3L, null, null);
             check("空白输入保持原规则和对象", PlayerChatContext.decorateOwner(message, source, "owner", pattern) == message);
         }
+    }
+
+    /** Tool 续发剥离只删完整偷听段，其他 mod 内容和未闭合文本都保持原样 */
+    private static void overheardSegmentStripIsScoped() {
+        String before = "owner remains\n";
+        String after = "\n<other-mod>keep</other-mod>\nassistant";
+        String block = SegmentTags.OVERHEARD_OPEN + "\n<Player>overheard</Player>\n"
+                + SegmentTags.OVERHEARD_CLOSE;
+        String input = before + block + after;
+        check("只移除完整偷听段", SegmentTags.stripOverheardSegment(input).equals(before + after));
+        String unclosed = before + SegmentTags.OVERHEARD_OPEN + after;
+        check("未闭合偷听段不截断正文", SegmentTags.stripOverheardSegment(unclosed).equals(unclosed));
+        String unrelated = "<other-mod>keep</other-mod>";
+        check("非本 mod 段原样保留", SegmentTags.stripOverheardSegment(unrelated).equals(unrelated));
     }
 
     // ===== 断言工具 =====

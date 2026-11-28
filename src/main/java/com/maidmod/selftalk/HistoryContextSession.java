@@ -377,27 +377,47 @@ public final class HistoryContextSession {
         // 同步性判定：indexFor 的回调可能在缓存命中/构建失败时内联执行（此时透传同步派发结果），
         // 也可能在索引重建后异步执行（此时按「已受理」收束）。收束规则：一旦发出规划请求，
         // 本次触发即异步受理；未进入规划请求的路径全部同步透传
-        HistoryRetrievalCache.indexFor(maid, fullHistory, overheard.archivedLibrary(), result -> {
-            // 索引可能是在文本执行器线程算完再回主线程的；本回调统一在主线程执行
-            if (!allowed()) {
-                // 无许可（含总开关已关闭）：经取消收束并摘除准备登记，迟到的索引结果不再导出发言
-                syncOutcome = StartOutcome.FAILED;
-                cancel();
-                return;
-            }
-            boolean historyNeeded = result.hasSearchableHistory();
-            if (!historyNeeded && !personaNeeded) {
-                // 没有可检索历史、也不需要人设召回：直接正式生成，不发送规划请求。
-                // 回报「已完成、结果为空」——同链后续轮次不再重复尝试。
-                // 「不需要人设召回」有两种来源：链上没有有效缓存，或是缓存仍然有效（此前某轮
-                // 已完成该配置的召回）——后者必须把缓存片段带上，换成空列表等于把已命中的
-                // 背景／爱好资料从本轮请求里抹掉
-                reportHistoryRecall(List.of());
-                dispatchAssembled(List.of(), cachedPersonaFragments(), false);
-                return;
-            }
-            startPlanning(historyNeeded, result);
-        });
+        HistoryRetrievalCache.indexFor(maid, fullHistory, overheard.archivedLibrary(),
+                result -> onRetrievalIndex(result, personaNeeded));
+    }
+
+    /** 联合索引完成：偷听会话若已关闭，先换成不含档案的普通历史索引再做规划判定 */
+    private void onRetrievalIndex(HistoryRetrievalCache.Result result, boolean personaNeeded) {
+        // 索引可能是在文本执行器线程算完再回主线程的；本回调统一在主线程执行
+        if (!allowed()) {
+            // 无许可（含总开关已关闭）：经取消收束并摘除准备登记，迟到的索引结果不再导出发言
+            syncOutcome = StartOutcome.FAILED;
+            cancel();
+            return;
+        }
+        if (!overheard.isUsable() && !result.overheard().isEmpty()) {
+            HistoryRetrievalCache.indexFor(maid, fullHistory, plain -> {
+                if (!allowed()) {
+                    syncOutcome = StartOutcome.FAILED;
+                    cancel();
+                    return;
+                }
+                finishRetrievalIndex(plain, personaNeeded);
+            });
+            return;
+        }
+        finishRetrievalIndex(result, personaNeeded);
+    }
+
+    /** 以当前实际可用的索引结果决定是否规划；仅偷听档案不触发额外规划 */
+    private void finishRetrievalIndex(HistoryRetrievalCache.Result result, boolean personaNeeded) {
+        boolean historyNeeded = result.hasSearchableHistory();
+        if (!historyNeeded && !personaNeeded) {
+            // 没有可检索历史、也不需要人设召回：直接正式生成，不发送规划请求。
+            // 回报「已完成、结果为空」——同链后续轮次不再重复尝试。
+            // 「不需要人设召回」有两种来源：链上没有有效缓存，或是缓存仍然有效（此前某轮
+            // 已完成该配置的召回）——后者必须把缓存片段带上，换成空列表等于把已命中的
+            // 背景／爱好资料从本轮请求里抹掉
+            reportHistoryRecall(List.of());
+            dispatchAssembled(List.of(), cachedPersonaFragments(), false);
+            return;
+        }
+        startPlanning(historyNeeded, result);
     }
 
     /**
@@ -432,6 +452,8 @@ public final class HistoryContextSession {
      * @param errorText      简短具体的错误说明（纠正时非 null）
      */
     private List<LLMMessage> planningMessages(String previousOutput, String errorText) {
+        // 关闭后纠正不再把上一份可能含偷听信息的错误输出逐字送回；普通格式纠正继续
+        String safePreviousOutput = overheard.isUsable() ? previousOutput : null;
         List<LLMMessage> messages = new ArrayList<>(2);
         messages.add(LLMMessage.systemChat(maid, SelfTalkPrompts.KEYWORD_PLAN_SYSTEM));
         messages.add(LLMMessage.userChat(maid,
@@ -439,7 +461,7 @@ public final class HistoryContextSession {
                         latestSelfTalkMessage(), windowMessages, environment, triggerText,
                         planningPersonaEnabled ? personaConfig.draft() : null,
                         planningHistoryEnabled, planningPersonaEnabled, overheardPlanningMaterial(),
-                        previousOutput, errorText)));
+                        safePreviousOutput, errorText)));
         return messages;
     }
 
@@ -455,6 +477,12 @@ public final class HistoryContextSession {
         if (!allowed()) {
             // 规划迟到且已无许可（插话中断、请求作废、总开关关闭）：整体收束并摘除准备登记
             cancel();
+            return;
+        }
+        // 排名前换成纯普通历史索引，不能只从已选出的联合 Top3 里事后过滤
+        if (historyEnabled && result != null && !overheard.isUsable() && !result.overheard().isEmpty()) {
+            HistoryRetrievalCache.indexFor(maid, fullHistory,
+                    plain -> onPlanned(plan, historyEnabled, personaEnabled, plain));
             return;
         }
         List<LLMMessage> recalledBlocks = List.of();
