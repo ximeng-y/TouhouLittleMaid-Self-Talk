@@ -3,20 +3,26 @@ package com.maidmod.selftalk.mixin;
 import com.github.tartaricacid.touhoulittlemaid.ai.manager.entity.LLMCallback;
 import com.github.tartaricacid.touhoulittlemaid.ai.manager.entity.MaidAIChatManager;
 import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMClient;
+import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMMessage;
 import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.openai.response.ToolCall;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.maidmod.selftalk.Config;
 import com.maidmod.selftalk.InterChatCallback;
+import com.maidmod.selftalk.SegmentTags;
 import com.maidmod.selftalk.SelfTalkCallback;
 import com.maidmod.selftalk.SelfTalkWaitingBubbles;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -66,7 +72,12 @@ import java.util.concurrent.CompletableFuture;
  * （{@code com.maidmod.selftalk.TlmMixinTargetTest} 已在 CI 校验）。
  */
 @Mixin(LLMCallback.class)
-public abstract class InterChatToolLifecycleMixin {
+public abstract class InterChatToolLifecycleMixin implements CallbackMessagesAccess {
+
+    /** 临时替换本次续发请求的消息列表；未命中时不触碰回调字段 */
+    @Accessor(value = "messages", remap = false)
+    @Override
+    public abstract void maid_self_talk$setMessages(List<LLMMessage> messages);
 
     /**
      * 单个工具执行入口：请求作废后不再真正执行工具（也就不会刷新气泡、不会产生后续异步链）。
@@ -106,6 +117,57 @@ public abstract class InterChatToolLifecycleMixin {
         if (maid_self_talk$isStopped()) {
             ci.cancel();
         }
+    }
+
+    /**
+     * Tool 续发发送前复核偷听开关，并按实际 {@code client.chat} 调用点覆盖 sideCallbacks 与 nextCallback。
+     * <p>
+     * 关闭时只在同步建请求期间临时换上移除偷听段的副本；调用返回后恢复原列表，
+     * 不清整条 prompt、不改 OWNER／工具历史／TTS，也不影响正常续发。
+     */
+    @WrapOperation(method = "lambda$onFunctionCall$2", remap = false,
+            at = {
+                    @At(value = "INVOKE", remap = false, ordinal = 0,
+                            target = "Lcom/github/tartaricacid/touhoulittlemaid/ai/service/llm/LLMClient;chat(Lcom/github/tartaricacid/touhoulittlemaid/ai/manager/entity/LLMCallback;)V"),
+                    @At(value = "INVOKE", remap = false, ordinal = 1,
+                            target = "Lcom/github/tartaricacid/touhoulittlemaid/ai/service/llm/LLMClient;chat(Lcom/github/tartaricacid/touhoulittlemaid/ai/manager/entity/LLMCallback;)V")
+            }, require = 2, expect = 2)
+    private void maid_self_talk$stripOverheardFromToolContinuation(
+            LLMClient client, LLMCallback callback, Operation<Void> original) {
+        if (Config.OVERHEARD_ENABLED.get()) {
+            original.call(client, callback);
+            return;
+        }
+        List<LLMMessage> messages = callback.getMessages();
+        List<LLMMessage> sanitized = maid_self_talk$stripOverheardMessages(messages);
+        if (sanitized == messages) {
+            original.call(client, callback);
+            return;
+        }
+        CallbackMessagesAccess access = (CallbackMessagesAccess) callback;
+        access.maid_self_talk$setMessages(sanitized);
+        try {
+            original.call(client, callback);
+        } finally {
+            access.maid_self_talk$setMessages(messages);
+        }
+    }
+
+    /** 只重建实际含偷听段的消息；工具调用、角色、时间与关联 ID 全部原样保留 */
+    private static List<LLMMessage> maid_self_talk$stripOverheardMessages(List<LLMMessage> messages) {
+        List<LLMMessage> result = new ArrayList<>(messages.size());
+        boolean changed = false;
+        for (LLMMessage message : messages) {
+            String sanitized = SegmentTags.stripOverheardSegment(message.message());
+            if (Objects.equals(sanitized, message.message())) {
+                result.add(message);
+            } else {
+                changed = true;
+                result.add(new LLMMessage(message.role(), sanitized, message.gameTime(),
+                        message.toolCalls(), message.toolCallId()));
+            }
+        }
+        return changed ? List.copyOf(result) : messages;
     }
 
     /**
@@ -220,4 +282,9 @@ public abstract class InterChatToolLifecycleMixin {
     private boolean maid_self_talk$isAutonomousHost() {
         return (Object) this instanceof InterChatCallback || (Object) this instanceof SelfTalkCallback;
     }
+}
+
+/** 供同一 mixin 对任意续发 callback 设置受保护的消息字段 */
+interface CallbackMessagesAccess {
+    void maid_self_talk$setMessages(List<LLMMessage> messages);
 }

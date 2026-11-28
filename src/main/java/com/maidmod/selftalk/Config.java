@@ -133,7 +133,8 @@ public final class Config {
         ENABLED = builder.comment("""
                 自动聊天开关，默认关闭。控制自言自语、登录欢迎语与女仆互聊；
                 关闭后不再发起新的自动聊天，未发出的排队请求被丢弃，已经发出的那一轮正常结束；
-                附近玩家聊天偷听由 overheard_chat.enabled 单独控制；
+                关闭后停止记录新的附近玩家聊天，已有记忆保留；
+                附近玩家聊天偷听还需要 overheard_chat.enabled 开启；
                 玩家手动聊天的提示词增强不受影响。""")
                 .define("enabled", false);
         PLAYER_OPTION_ENABLED = builder.comment("""
@@ -340,7 +341,8 @@ public final class Config {
 
         builder.push("overheard_chat");
         OVERHEARD_ENABLED = builder.comment("""
-                附近玩家聊天偷听总开关，默认开启。关闭后不再采集新的聊天，
+                附近玩家聊天偷听总开关，默认开启。实际采集还需要 general.enabled 开启；
+                本项或 general.enabled 关闭后都不再采集新的聊天，
                 已有的采集、档案与有效原文继续保留，但自动聊天、手动聊天和历史摘要都不再读取或使用。
                 自言自语、欢迎语、互聊与普通历史摘要本身仍正常运行；重新开启后继续使用原有资料。""")
                 .define("enabled", true);

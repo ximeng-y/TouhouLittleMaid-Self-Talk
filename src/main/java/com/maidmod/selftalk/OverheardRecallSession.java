@@ -323,6 +323,11 @@ public final class OverheardRecallSession {
      * 配置可能在异步索引或规划期间被关闭；一旦观察到关闭就固定失效并释放短命快照，
      * 后续即使重新开启也不把本次已放弃的数据带回。正常历史与人设流程不因此取消。
      */
+    public boolean isUsable() {
+        return active();
+    }
+
+    /** 会话可用性判定与失效清理的唯一入口 */
     private boolean active() {
         if (!Config.OVERHEARD_ENABLED.get()) {
             disabled = true;
