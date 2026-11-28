@@ -45,7 +45,8 @@ public final class HistoryContextSession {
      * <p>
      * 该标志来自实际注入编号相对有效集合的增量，不扫描 XML、摘要或旧历史推断。
      */
-    public record PreparedRequest(List<LLMMessage> messages, HistoryContextMode mode, boolean overheardEvent) {
+    public record PreparedRequest(List<LLMMessage> messages, HistoryContextMode mode, boolean overheardEvent,
+                                  OverheardRequestContext overheardRequest) {
     }
 
     /**
@@ -179,6 +180,10 @@ public final class HistoryContextSession {
     /** 本次规划的目标开关（供规划消息构造使用，与规划会话同源） */
     private boolean planningHistoryEnabled;
     private boolean planningPersonaEnabled;
+    /** 上一次规划请求实际是否组装了非空偷听资料，仅用于关闭后的纠正脱敏 */
+    private boolean previousPlanningHadOverheard;
+    /** 本轮最终 USER 消息与无偷听替代版本；工具续发按对象身份替换 */
+    private OverheardRequestContext overheardRequest = OverheardRequestContext.empty();
 
     /** 本次会话是否已经派发过正式请求（防重复派发） */
     private boolean dispatched;
@@ -452,16 +457,20 @@ public final class HistoryContextSession {
      * @param errorText      简短具体的错误说明（纠正时非 null）
      */
     private List<LLMMessage> planningMessages(String previousOutput, String errorText) {
-        // 关闭后纠正不再把上一份可能含偷听信息的错误输出逐字送回；普通格式纠正继续
-        String safePreviousOutput = overheard.isUsable() ? previousOutput : null;
+        // 仅当上一次规划确实组装过偷听资料、且本次已不可用时省略旧输出；
+        // 一直关闭或纯普通历史／人设的格式纠正保持原有错误回显。
+        String safePreviousOutput = previousPlanningHadOverheard && !overheard.isUsable()
+                ? null : previousOutput;
+        String plannedOverheard = overheardPlanningMaterial();
         List<LLMMessage> messages = new ArrayList<>(2);
         messages.add(LLMMessage.systemChat(maid, SelfTalkPrompts.KEYWORD_PLAN_SYSTEM));
         messages.add(LLMMessage.userChat(maid,
                 SelfTalkPrompts.buildKeywordPlanInput(language, systemPrefix, planningRecentDialogue(),
                         latestSelfTalkMessage(), windowMessages, environment, triggerText,
                         planningPersonaEnabled ? personaConfig.draft() : null,
-                        planningHistoryEnabled, planningPersonaEnabled, overheardPlanningMaterial(),
+                        planningHistoryEnabled, planningPersonaEnabled, plannedOverheard,
                         safePreviousOutput, errorText)));
+        previousPlanningHadOverheard = plannedOverheard != null && !plannedOverheard.isBlank();
         return messages;
     }
 
@@ -632,7 +641,7 @@ public final class HistoryContextSession {
         messages.addAll(windowMessages);
         String prompt = basePrompt + SelfTalkContexts.latestSelfTalkNote(language, !selfTalkMessages.isEmpty())
                 + SelfTalkContexts.recalledHistoryNote(language, false);
-        messages.add(LLMMessage.userChat(maid, renderFinalUserMessage(prompt, personaBlock, overheardBlock)));
+        addFinalUserMessage(messages, prompt, personaBlock, overheardBlock);
         int historyCount = systemPrefix.size() + history.size();
         SelfTalkContexts.wrapSegments(maid, messages, historyCount, windowMessages.size(), sourceIndex);
         return deliver(messages);
@@ -666,9 +675,23 @@ public final class HistoryContextSession {
                 + SelfTalkContexts.latestSelfTalkNote(language, latestSelfTalk != null)
                 + SelfTalkContexts.recalledHistoryNote(language,
                 recallNote && recalledBlocks != null && !recalledBlocks.isEmpty());
-        messages.add(LLMMessage.userChat(maid, renderFinalUserMessage(prompt, personaBlock, overheardBlock)));
+        addFinalUserMessage(messages, prompt, personaBlock, overheardBlock);
         SelfTalkContexts.wrapSegments(maid, messages, historyCount, windowMessages.size(), sourceIndex);
         return deliver(messages);
+    }
+
+    /**
+     * 同时生成实际注入消息与无偷听版本；只有实际存在偷听块时才登记替换关系。
+     */
+    private void addFinalUserMessage(List<LLMMessage> messages, String prompt,
+                                     String personaBlock, String overheardBlock) {
+        LLMMessage original = LLMMessage.userChat(maid,
+                renderFinalUserMessage(prompt, personaBlock, overheardBlock));
+        messages.add(original);
+        overheardRequest = overheardBlock == null || overheardBlock.isBlank()
+                ? OverheardRequestContext.empty()
+                : OverheardRequestContext.withCleanText(original,
+                renderFinalUserMessage(prompt, personaBlock, ""));
     }
 
     /** 渲染本轮最终 user message：默认按环境快照渲染；注入了自定义渲染器（如欢迎语）时走调用方口径 */
@@ -750,7 +773,7 @@ public final class HistoryContextSession {
         // 进入正式派发即不再是「待生成准备」：此后关闭总开关不能经本会话取消当前正式回答
         releasePreparation();
         boolean overheardEvent = overheard.hasEvent();
-        if (dispatcher.dispatch(new PreparedRequest(List.copyOf(messages), mode, overheardEvent))) {
+        if (dispatcher.dispatch(new PreparedRequest(List.copyOf(messages), mode, overheardEvent, overheardRequest))) {
             // 只有同步派发成功才提交实际带入的编号；ACCEPTED_ASYNC 不是提交条件
             overheard.commit();
             reportOverheardRound(overheard.renderedRecentRound());
