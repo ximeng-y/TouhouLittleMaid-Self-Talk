@@ -12,7 +12,6 @@ import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import net.minecraft.server.level.ServerLevel;
 
 import java.net.http.HttpRequest;
-import java.util.List;
 import java.util.UUID;
 
 /**
@@ -55,11 +54,11 @@ public class InterChatCallback extends LLMCallback {
      */
     private final SelfTalkRequestToken token;
 
-    public InterChatCallback(MaidAIChatManager chatManager, List<LLMMessage> messages,
+    InterChatCallback(InterChatFlow.FormalBinding<EntityMaid, MaidAIChatManager, InterChatRequest, LLMMessage> binding,
                              EntityMaid peer, UUID peerMessageId, String peerText,
                              double broadcastRange, boolean isResponder, int chainRound, boolean toolEnabled,
-                             InterChatChain chain, InterChatRequest request, SelfTalkRequestToken token) {
-        super(chatManager, InterChatFlow.requestMessages(messages));
+                             InterChatChain chain, SelfTalkRequestToken token) {
+        super(binding.manager(), binding.messages());
         this.peer = peer;
         this.peerMessageId = peerMessageId;
         this.peerText = peerText;
@@ -67,7 +66,7 @@ public class InterChatCallback extends LLMCallback {
         this.isResponder = isResponder;
         this.chainRound = chainRound;
         this.chain = chain;
-        this.request = request;
+        this.request = binding.request();
         this.token = token;
         this.needAddTools = toolEnabled;
         // 父构造器已创建初始等待气泡，这里标记来源（客户端显示开关据此隐藏互聊等待气泡）
