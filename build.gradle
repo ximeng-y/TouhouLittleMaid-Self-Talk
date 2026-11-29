@@ -87,6 +87,9 @@ tasks.named('jar') {
     }
 }
 
+// 测试编译也需要 main 的 NeoForge 平台库（如 NbtOps）。
+sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
+
 // ===== 自检真实执行：main() 自检挂到 check，gradle build / CI 自动运行，
 // 失败（非零退出或异常）即构建失败 =====
 def selfCheckMains = ['EnvironmentContextTest', 'EnvironmentContextRendererTest',
