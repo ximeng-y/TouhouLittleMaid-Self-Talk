@@ -306,13 +306,9 @@ public final class MaidInterChatService {
     private static LLMMessage renderWindowMessage(UUID messageId, LLMMessage message,
                                                   UUID speakerId, String speakerName,
                                                   UUID receiverId, String receiverName) {
-        String rendered = "Inter-chat history\n"
-                + "Message UUID: " + messageId + "\n"
-                + "Speaker: " + SelfTalkPrompts.singleLineName(speakerName) + " (" + speakerId + ")\n"
-                + "Receiver at the time: " + SelfTalkPrompts.singleLineName(receiverName)
-                + " (" + receiverId + ")\n"
-                + "Original message:\n"
-                + message.message();
+        String rendered = InterChatFlow.renderHistory(messageId, speakerId,
+                SelfTalkPrompts.singleLineName(speakerName), receiverId,
+                SelfTalkPrompts.singleLineName(receiverName), message.message());
         return new LLMMessage(message.role(), rendered, message.gameTime(),
                 message.toolCalls(), message.toolCallId());
     }
