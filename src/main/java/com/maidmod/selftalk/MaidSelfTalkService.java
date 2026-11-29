@@ -130,8 +130,8 @@ public final class MaidSelfTalkService {
         // 渲染与预制复用匹配都读这份快照，不再重跑抽样辅助方法
         HistoryContextMode mode = PlayerSettingsStore.getHistoryContextModeForMaid(
                 maid.level().getServer(), maid);
-        SelfTalkContexts.EnvironmentSnapshot environment = welcome ? null
-                : SelfTalkContexts.collectEnvironment(maid, selfTalkLanguage);
+        SelfTalkContexts.EnvironmentSnapshot environment = AutomaticDispatchRules.selfTalkEnvironment(welcome,
+                () -> SelfTalkContexts.collectEnvironment(maid, selfTalkLanguage));
         SelfTalkContexts.WelcomeEnvironmentSnapshot welcomeEnvironment = welcome
                 ? SelfTalkContexts.collectWelcomeEnvironment(maid) : null;
         SelfTalkHistoryAssembler.HistoryLayout layout =

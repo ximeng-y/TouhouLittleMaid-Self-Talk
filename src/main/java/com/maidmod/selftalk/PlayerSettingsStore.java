@@ -37,7 +37,8 @@ public final class PlayerSettingsStore {
 
     /** 玩家自话全局开关（缺省 = 启用） */
     public static boolean isSelfTalkEnabled(MinecraftServer server, UUID playerUuid) {
-        return getMap(server, SelfTalkAttachments.LEVEL_SELF_TALK_ENABLED).getOrDefault(playerUuid.toString(), true);
+        return AutomaticDispatchRules.storedSelfTalkEnabled(
+                getMap(server, SelfTalkAttachments.LEVEL_SELF_TALK_ENABLED), playerUuid);
     }
 
     /** 玩家自话全局开关：启用时移除键（回到缺省），关闭时存 false */
@@ -47,7 +48,9 @@ public final class PlayerSettingsStore {
 
     /** 单只关闭名单是否包含该女仆（缺省 = 未关闭） */
     public static boolean isSelfTalkMaidDisabled(MinecraftServer server, UUID playerUuid, UUID maidUuid) {
-        return isMaidDisabled(server, SelfTalkAttachments.LEVEL_SELF_TALK_MAID_OVERRIDES, playerUuid, maidUuid);
+        return server.overworld().getExistingData(SelfTalkAttachments.LEVEL_SELF_TALK_MAID_OVERRIDES)
+                .map(settings -> AutomaticDispatchRules.storedSelfTalkMaidDisabled(settings, playerUuid, maidUuid))
+                .orElse(false);
     }
 
     /** 单只关闭名单：关闭时存 false，恢复时移除 */
@@ -63,14 +66,9 @@ public final class PlayerSettingsStore {
      * 管理员关闭玩家定制时<b>不删除</b>玩家已存偏好，恢复后继续生效。
      */
     public static boolean isSelfTalkEnabledForMaid(MinecraftServer server, EntityMaid maid) {
-        if (!Config.PLAYER_OPTION_ENABLED.get()) {
-            return true;
-        }
-        UUID ownerUuid = maid.getOwnerUUID();
-        if (ownerUuid == null) {
-            return true;
-        }
-        return isSelfTalkEnabled(server, ownerUuid) && !isSelfTalkMaidDisabled(server, ownerUuid, maid.getUUID());
+        return AutomaticDispatchRules.playerEnabled(() -> Config.PLAYER_OPTION_ENABLED.get(),
+                maid::getOwnerUUID, ownerUuid -> isSelfTalkEnabled(server, ownerUuid),
+                ownerUuid -> isSelfTalkMaidDisabled(server, ownerUuid, maid.getUUID()));
     }
 
     // ===== 互聊 =====

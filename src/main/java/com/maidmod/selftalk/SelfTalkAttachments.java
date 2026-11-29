@@ -57,9 +57,7 @@ public final class SelfTalkAttachments {
 
     /** 自话全局开关(Level):玩家 UUID -> 是否触发自言自语;缺失 = 启用 */
     public static final Supplier<AttachmentType<Map<String, Boolean>>> LEVEL_SELF_TALK_ENABLED =
-            ATTACHMENT_TYPES.register("level_self_talk_enabled",
-                    () -> AttachmentType.builder((Supplier<Map<String, Boolean>>) HashMap::new)
-                            .serialize(Codec.unboundedMap(Codec.STRING, Codec.BOOL)).build());
+            ATTACHMENT_TYPES.register("level_self_talk_enabled", SelfTalkAttachments::buildLevelGlobalBool);
 
     /** 自话单只关闭名单(Level):玩家 UUID -> 女仆 UUID -> false(仅存关闭项) */
     public static final Supplier<AttachmentType<Map<String, Map<String, Boolean>>>> LEVEL_SELF_TALK_MAID_OVERRIDES =
@@ -67,9 +65,7 @@ public final class SelfTalkAttachments {
 
     /** 互聊全局开关(Level):玩家 UUID -> 是否触发互聊;缺失 = 启用 */
     public static final Supplier<AttachmentType<Map<String, Boolean>>> LEVEL_INTER_CHAT_ENABLED =
-            ATTACHMENT_TYPES.register("level_inter_chat_enabled",
-                    () -> AttachmentType.builder((Supplier<Map<String, Boolean>>) HashMap::new)
-                            .serialize(Codec.unboundedMap(Codec.STRING, Codec.BOOL)).build());
+            ATTACHMENT_TYPES.register("level_inter_chat_enabled", SelfTalkAttachments::buildLevelGlobalBool);
 
     /** 互聊单只关闭名单(Level):玩家 UUID -> 女仆 UUID -> false(仅存关闭项) */
     public static final Supplier<AttachmentType<Map<String, Map<String, Boolean>>>> LEVEL_INTER_CHAT_MAID_OVERRIDES =
@@ -271,11 +267,28 @@ public final class SelfTalkAttachments {
                 .build();
     }
 
+    /** 纯 codec holder：引用此嵌套类不会初始化外层附件注册表。 */
+    static final class SettingsCodecs {
+        static final Codec<Map<String, Boolean>> GLOBAL_BOOL =
+                Codec.unboundedMap(Codec.STRING, Codec.BOOL);
+        static final Codec<Map<String, Map<String, Boolean>>> MAID_OVERRIDES =
+                Codec.unboundedMap(Codec.STRING, GLOBAL_BOOL);
+
+        private SettingsCodecs() {
+        }
+    }
+
+    /** Level 玩家全局布尔表：只存偏离默认值的项。 */
+    private static AttachmentType<Map<String, Boolean>> buildLevelGlobalBool() {
+        return AttachmentType.builder((Supplier<Map<String, Boolean>>) HashMap::new)
+                .serialize(SettingsCodecs.GLOBAL_BOOL)
+                .build();
+    }
+
     /** Level 两级名单的 builder：外层玩家 UUID -> 内层女仆 UUID -> 布尔项 */
     private static AttachmentType<Map<String, Map<String, Boolean>>> buildLevelMaidOverrides() {
         return AttachmentType.builder((Supplier<Map<String, Map<String, Boolean>>>) HashMap::new)
-                .serialize(Codec.unboundedMap(Codec.STRING,
-                        Codec.unboundedMap(Codec.STRING, Codec.BOOL)))
+                .serialize(SettingsCodecs.MAID_OVERRIDES)
                 .build();
     }
 
