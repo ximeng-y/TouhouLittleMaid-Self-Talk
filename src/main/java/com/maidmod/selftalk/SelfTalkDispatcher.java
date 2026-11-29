@@ -103,6 +103,14 @@ public final class SelfTalkDispatcher {
         SelfTalkState.State state = SelfTalkState.get(maid.getId());
         boolean isInterChat = req.kind() != SelfTalkState.RequestKind.SELF_TALK;
 
+        if (!isInterChat) {
+            return AutomaticDispatchRules.submitSelfTalk(state.deferredRequests, req,
+                    () -> state.interChatPending,
+                    old -> old.kind() != SelfTalkState.RequestKind.SELF_TALK,
+                    () -> isMaidInterChatLocked(maid, maid.level().getServer().getTickCount()),
+                    () -> Config.DEFER_QUEUE_MAX.get(), () -> isBusy(maid, state),
+                    request -> dispatchNow(maid, request));
+        }
         if (isInterChat) {
             // 互聊优先：清掉队内自话（互相聊天顶掉自言自语）
             state.deferredRequests.removeIf(r -> r.kind() == SelfTalkState.RequestKind.SELF_TALK);
@@ -122,12 +130,6 @@ public final class SelfTalkDispatcher {
             for (long chainId : replacedChains) {
                 InterChatChain.releaseById(chainId);
             }
-        } else if (state.interChatPending || hasQueuedInterChat(state)
-                || isMaidInterChatLocked(maid, maid.level().getServer().getTickCount())) {
-            // 自话与互聊冲突（互聊在途/已在队/本人处于互聊对锁中）：吞掉自话。
-            // 对锁同样算「互聊进行中」——链上交接的间隙本人 pending 已清、队列已空，
-            // 但锁仍在（对方正在生成回复），此时放行自话即与互聊交替进行，故一并吞掉
-            return false;
         }
         if (state.deferredRequests.size() >= Config.DEFER_QUEUE_MAX.get()) {
             // 队列已满：吞请求
@@ -173,17 +175,8 @@ public final class SelfTalkDispatcher {
         if (state == null || state.deferredRequests.isEmpty()) {
             return;
         }
-        List<Long> chains = new ArrayList<>();
-        for (SelfTalkState.DeferredRequest req : state.deferredRequests) {
-            if (req.chainId() != 0 && !chains.contains(req.chainId())) {
-                chains.add(req.chainId());
-            }
-        }
-        state.deferredRequests.clear();
-        // 按各自 chainId 释放链与配对锁：无条件按女仆 ID 解锁会误拆其它在途链
-        for (long chainId : chains) {
-            InterChatChain.releaseById(chainId);
-        }
+        AutomaticDispatchRules.discardQueue(state.deferredRequests,
+                SelfTalkState.DeferredRequest::chainId, InterChatChain::releaseById);
     }
 
     /** 空闲时从顺延队列出队派发，直到忙或队列空 */
@@ -194,19 +187,8 @@ public final class SelfTalkDispatcher {
             return;
         }
         SelfTalkState.State state = SelfTalkState.get(maid.getId());
-        while (!isBusy(maid, state) && !state.deferredRequests.isEmpty()) {
-            SelfTalkState.DeferredRequest req = state.deferredRequests.pollFirst();
-            dispatchNow(maid, req);
-        }
-    }
-
-    private static boolean hasQueuedInterChat(SelfTalkState.State state) {
-        for (SelfTalkState.DeferredRequest r : state.deferredRequests) {
-            if (r.kind() != SelfTalkState.RequestKind.SELF_TALK) {
-                return true;
-            }
-        }
-        return false;
+        AutomaticDispatchRules.drainReady(state.deferredRequests, () -> isBusy(maid, state),
+                request -> dispatchNow(maid, request));
     }
 
     /**
@@ -226,14 +208,17 @@ public final class SelfTalkDispatcher {
      * 供 handler 的欢迎／出队／回答者筛选与互聊 peer 复核共用同一口径。
      */
     static boolean isBusy(EntityMaid maid, SelfTalkState.State state) {
-        if (maid.isSleeping() && PlayerSettingsStore.isSleepQuietForMaid(maid.level().getServer(), maid)) {
-            return true;
-        }
-        if (PersonaSplitService.isSplitting(maid.getUUID())) {
-            return true;
-        }
-        return state.selfTalkPending || state.interChatPending || state.playerChats.count() > 0
-                || state.isPlanning();
+        return AutomaticDispatchRules.busy(new AutomaticDispatchRules.BusyFlags() {
+            @Override public boolean sleeping() { return maid.isSleeping(); }
+            @Override public boolean sleepQuiet() {
+                return PlayerSettingsStore.isSleepQuietForMaid(maid.level().getServer(), maid);
+            }
+            @Override public boolean splitting() { return PersonaSplitService.isSplitting(maid.getUUID()); }
+            @Override public boolean selfTalkPending() { return state.selfTalkPending; }
+            @Override public boolean interChatPending() { return state.interChatPending; }
+            @Override public boolean playerChatPending() { return state.playerChats.count() > 0; }
+            @Override public boolean planning() { return state.isPlanning(); }
+        });
     }
 
     /**

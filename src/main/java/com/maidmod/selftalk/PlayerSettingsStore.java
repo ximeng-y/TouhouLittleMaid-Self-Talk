@@ -67,14 +67,9 @@ public final class PlayerSettingsStore {
      * 管理员关闭玩家定制时<b>不删除</b>玩家已存偏好，恢复后继续生效。
      */
     public static boolean isSelfTalkEnabledForMaid(MinecraftServer server, EntityMaid maid) {
-        if (!Config.PLAYER_OPTION_ENABLED.get()) {
-            return true;
-        }
-        UUID ownerUuid = maid.getOwnerUUID();
-        if (ownerUuid == null) {
-            return true;
-        }
-        return isSelfTalkEnabled(server, ownerUuid) && !isSelfTalkMaidDisabled(server, ownerUuid, maid.getUUID());
+        return AutomaticDispatchRules.playerEnabled(() -> Config.PLAYER_OPTION_ENABLED.get(),
+                maid::getOwnerUUID, ownerUuid -> isSelfTalkEnabled(server, ownerUuid),
+                ownerUuid -> isSelfTalkMaidDisabled(server, ownerUuid, maid.getUUID()));
     }
 
     // ===== 互聊 =====
