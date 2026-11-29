@@ -122,4 +122,4 @@ jobs:
           printf 'RELEASE_JAR=%s\n' "${formal[0]}" >> "$GITHUB_ENV"
 
       - name: 启动正式专服并执行双开回读
-        run: python .github/scripts/smoke_server.py --loader forge --jar "$RELEASE_JAR"
+        run: python .github/scripts/smoke_server.py --loader forge --jar "$RELEASE_JAR" --accept-eula --source-revision "${{ github.sha }}"
