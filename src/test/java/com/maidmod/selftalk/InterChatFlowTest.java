@@ -12,7 +12,8 @@ import java.util.function.BooleanSupplier;
 /**
  * 独立 main：直接驱动生产共用的交付、续轮资格、工具写回和链登记，不加载实体或模型。
  * 假适配口只记录副作用，不重新实现概率、消息上限、请求身份或终态决策。
- * Minecraft 空间查询、Dispatcher 发起闸门、TLM 工具执行器及上屏/TTS 不属于本入口。
+ * 工具绑定另由生产正式派发入口及方法内字节码联合核对；不运行 Minecraft 空间查询、
+ * Dispatcher 发起闸门、TLM 工具执行器及上屏/TTS。
  */
 public final class InterChatFlowTest {
     private static int checks;
@@ -20,7 +21,7 @@ public final class InterChatFlowTest {
     private InterChatFlowTest() {
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         probabilityAndMessageLimit();
         lostEligibility();
         ownerInterruption();
@@ -29,6 +30,7 @@ public final class InterChatFlowTest {
         releaseKeepsNewChain();
         historyPreservesIdentity();
         nextTurnPreservesOwnership();
+        InterChatToolBindingTest.bytecode();
         System.out.println("InterChatFlowTest: all " + checks + " checks passed");
     }
 
@@ -142,36 +144,12 @@ public final class InterChatFlowTest {
     }
 
     private static void toolResultsStayInTheirRequest() {
-        Pair pair = new Pair(1, 3);
-        Round a = pair.queue.remove();
-        Round b = new Round(pair, 20, 10, 2);
-        Round nextA = new Round(pair, 10, 20, 3);
-        List<String> player = pair.playerMessages;
-        check("两女仆与同女仆下一轮列表彼此独立", a.messages != b.messages && a.messages != nextA.messages
-                && a.messages != player);
-        Object identity = new Object();
-        Object result = a.tool("ok:tool-1", identity);
-        check("工具返回原回调身份", result == identity);
-        check("结果仅进入 A 原轮", a.messages.equals(List.of("player-context", "ok:tool-1"))
-                && b.messages.equals(player) && nextA.messages.equals(player)
-                && player.equals(List.of("player-context")));
-        check("旧轮工具不刷新 A 下一轮 pending", pair.heartbeats == 0);
-        b.tool("failed:tool-2", b);
-        b.tool("", b);
-        check("失败与空工具结果保留在 B 原请求", b.messages.equals(
-                List.of("player-context", "failed:tool-2", "")) && a.messages.size() == 2);
-        check("当前 B 的工具活动刷新两次心跳", pair.heartbeats == 2);
-
+        InterChatToolBindingTest.behavior();
         int[] calls = {0, 0};
         InterChatFlow.toolBatch(() -> false, () -> true, () -> calls[0]++, () -> calls[1]++);
         InterChatFlow.toolBatch(() -> false, () -> false, () -> calls[0]++, () -> calls[1]++);
         InterChatFlow.toolBatch(() -> true, () -> true, () -> calls[0]++, () -> calls[1]++);
         check("合法工具执行一次，中断/作废只取消", calls[0] == 1 && calls[1] == 2);
-        a.token.invalidate();
-        int before = a.messages.size();
-        a.tool("late", a);
-        check("过期迟到工具既不写回也不刷新", a.messages.size() == before && pair.heartbeats == 2);
-
         Object equalButDifferent = new String("same");
         Object current = new String("same");
         check("pending 只按对象身份，不用 equals", !InterChatFlow.ownsPending(equalButDifferent, current));
@@ -273,7 +251,6 @@ public final class InterChatFlowTest {
         final int number;
         final Object request = new Object();
         final SelfTalkRequestToken token;
-        final List<String> messages;
         boolean cancelled;
 
         Round(Pair pair, int speaker, int receiver, int number) {
@@ -283,7 +260,6 @@ public final class InterChatFlowTest {
             this.number = number;
             token = SelfTalkRequestToken.withGeneration(speaker,
                     pair.generations.computeIfAbsent(speaker, ignored -> new SelfTalkRequestToken.Generation()));
-            messages = InterChatFlow.requestMessages(pair.playerMessages);
             pair.pending.put(speaker, request);
         }
 
@@ -326,16 +302,6 @@ public final class InterChatFlowTest {
         }
         void cleanup() { discardWaiting(); resetPending(); end(false); }
         void fail() { InterChatFlow.failure(this::cancelled, () -> pair.errors++, this::cleanup); }
-        Object tool(String result, Object callback) {
-            return InterChatFlow.toolResult(this::cancelled, () -> {
-                messages.add(result);
-                return callback;
-            }, () -> {
-                if (InterChatFlow.ownsPending(request, pair.pending.get(speaker))) {
-                    pair.heartbeats++;
-                }
-            }, callback);
-        }
     }
 
     private static void check(String name, boolean condition) {

@@ -3,6 +3,9 @@ package com.maidmod.selftalk;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * 互聊回调的交付与续接顺序。不持有实体、配置或全局历史，具体副作用由当前回调提供。
@@ -91,6 +94,22 @@ final class InterChatFlow {
     static <S, M> NextTurn<S, M> nextTurn(S lastSpeaker, S nextSpeaker, M messageId,
                                         String text, double range, int round, long chainId) {
         return new NextTurn<>(nextSpeaker, lastSpeaker, messageId, text, range, round + 1, chainId);
+    }
+
+    /** 正式请求的构造参数整体绑定，工具续发继续使用这份请求副本，不从女仆的当前轮次重新取列表。 */
+    record FormalBinding<S, G, Q, M>(S speaker, G manager, Q request, List<M> messages) {
+    }
+
+    /** 构造、登记和首次发送共用同一绑定；登记必须先于可能同步回调或抛错的发送。 */
+    static <S, G, Q, M, C> void dispatchFormal(
+            S speaker, G manager, Q request, List<M> preparedMessages,
+            Function<FormalBinding<S, G, Q, M>, C> construct,
+            BiConsumer<Q, C> attach, Consumer<C> send) {
+        FormalBinding<S, G, Q, M> binding =
+                new FormalBinding<>(speaker, manager, request, requestMessages(preparedMessages));
+        C callback = construct.apply(binding);
+        attach.accept(binding.request(), callback);
+        send.accept(callback);
     }
 
     /** 工具结果只进入构造时绑定的请求列表；作废后既不写结果，也不刷新心跳。 */

@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
@@ -240,6 +242,103 @@ public final class TlmMixinTargetTest {
         }
     }
 
+    /** 供互聊绑定自检读取实际方法指令；只读 class 资源，不加载 Minecraft 实体链。 */
+    static Map<String, List<String>> methodInstructions(String resource) throws IOException {
+        try (InputStream stream = TlmMixinTargetTest.class.getClassLoader().getResourceAsStream(resource)) {
+            if (stream == null) {
+                throw new AssertionError("缺少 class 资源：" + resource);
+            }
+            DataInputStream in = new DataInputStream(stream);
+            ConstantPool pool = readConstantPool(in, resource);
+            in.skipNBytes(6);
+            in.skipNBytes(2L * in.readUnsignedShort());
+            int fields = in.readUnsignedShort();
+            for (int i = 0; i < fields; i++) {
+                in.skipNBytes(6);
+                skipAttributes(in);
+            }
+            Map<String, List<String>> methods = new LinkedHashMap<>();
+            int count = in.readUnsignedShort();
+            for (int i = 0; i < count; i++) {
+                in.readUnsignedShort();
+                String name = pool.utf8()[in.readUnsignedShort()];
+                String descriptor = pool.utf8()[in.readUnsignedShort()];
+                int attributes = in.readUnsignedShort();
+                for (int j = 0; j < attributes; j++) {
+                    String attribute = pool.utf8()[in.readUnsignedShort()];
+                    long length = Integer.toUnsignedLong(in.readInt());
+                    if (!"Code".equals(attribute)) {
+                        in.skipNBytes(length);
+                        continue;
+                    }
+                    in.skipNBytes(4);
+                    int codeLength = in.readInt();
+                    byte[] code = in.readNBytes(codeLength);
+                    in.skipNBytes(length - 8L - codeLength);
+                    List<String> instructions = new ArrayList<>();
+                    for (int offset = 0; offset < code.length; ) {
+                        int opcode = code[offset] & 0xff;
+                        int size = instructionLength(code, offset);
+                        if (size <= 0 || size > code.length - offset) {
+                            throw new AssertionError("非法指令：" + resource + "." + name + "@" + offset);
+                        }
+                        String instruction = Integer.toHexString(opcode);
+                        if (opcode >= 0xb2 && opcode <= 0xb9) {
+                            int ref = ((code[offset + 1] & 0xff) << 8) | (code[offset + 2] & 0xff);
+                            instruction += " " + memberReference(pool, ref);
+                        } else if (opcode == 0xba) {
+                            int ref = ((code[offset + 1] & 0xff) << 8) | (code[offset + 2] & 0xff);
+                            instruction += " " + pool.first()[ref]; // 稍后按 BootstrapMethods 解析实际 lambda 目标
+                        } else if (opcode == 0xbb || opcode == 0xc0 || opcode == 0xc1) {
+                            int ref = ((code[offset + 1] & 0xff) << 8) | (code[offset + 2] & 0xff);
+                            instruction += " " + pool.utf8()[pool.first()[ref]];
+                        } else if (opcode == 0x19 || opcode == 0x3a) {
+                            instruction += " " + (code[offset + 1] & 0xff);
+                        }
+                        instructions.add(instruction);
+                        offset += size;
+                    }
+                    methods.put(name + descriptor, instructions);
+                }
+            }
+            Map<Integer, String> bootstrapTargets = new LinkedHashMap<>();
+            int attributes = in.readUnsignedShort();
+            for (int i = 0; i < attributes; i++) {
+                String name = pool.utf8()[in.readUnsignedShort()];
+                long length = Integer.toUnsignedLong(in.readInt());
+                if (!"BootstrapMethods".equals(name)) {
+                    in.skipNBytes(length);
+                    continue;
+                }
+                int bootstraps = in.readUnsignedShort();
+                for (int b = 0; b < bootstraps; b++) {
+                    in.readUnsignedShort(); // bootstrap 方法自身（LambdaMetafactory / StringConcatFactory 等）
+                    List<String> targets = new ArrayList<>();
+                    int arguments = in.readUnsignedShort();
+                    for (int a = 0; a < arguments; a++) {
+                        int ref = in.readUnsignedShort();
+                        if (pool.tags()[ref] == 15) {
+                            targets.add(memberReference(pool, pool.second()[ref]));
+                        }
+                    }
+                    bootstrapTargets.put(b, String.join(" ", targets));
+                }
+            }
+            for (List<String> body : methods.values()) {
+                body.replaceAll(instruction -> instruction.startsWith("ba ")
+                        ? "ba " + bootstrapTargets.get(Integer.parseInt(instruction.substring(3))) : instruction);
+            }
+            return methods;
+        }
+    }
+
+    private static String memberReference(ConstantPool pool, int ref) {
+        int owner = pool.first()[ref];
+        int member = pool.second()[ref];
+        return pool.utf8()[pool.first()[owner]] + "."
+                + pool.utf8()[pool.first()[member]] + pool.utf8()[pool.second()[member]];
+    }
+
     /** 沿指令边界遍历；禁止在操作数或 switch 数据中搜索调用指令字节。 */
     private static int countInvocations(byte[] code, ConstantPool pool, int opcode,
                                         String owner, String name, String descriptor) {
@@ -359,7 +458,8 @@ public final class TlmMixinTargetTest {
                     first[index] = in.readUnsignedShort();
                     break;
                 case 15: // MethodHandle
-                    in.skipBytes(3);
+                    first[index] = in.readUnsignedByte();
+                    second[index] = in.readUnsignedShort();
                     break;
                 case 3:  // Integer
                 case 4:  // Float
