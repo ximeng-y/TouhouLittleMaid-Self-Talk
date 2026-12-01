@@ -188,15 +188,14 @@ public final class MaidInterChatService {
         state.interChatPendingSinceTick = maid.level().getServer().getTickCount();
         try {
             InterChatFlow.dispatchFormal(maid, chatManager, request, prepared.messages(),
-                    binding -> {
-                        InterChatCallback callback = new InterChatCallback(binding, peer, peerMessageId, peerText,
-                                broadcastRange, isResponder, chainRound, toolEnabled, chain,
-                                SelfTalkRequestToken.capture(binding.speaker().getId()));
+                    binding -> new InterChatCallback(binding, peer, peerMessageId, peerText,
+                            broadcastRange, isResponder, chainRound, toolEnabled, chain,
+                            SelfTalkRequestToken.capture(binding.speaker().getId())),
+                    callback -> {
                         CallbackMessagesHost host = CallbackMessagesHost.of(callback);
                         if (host != null) {
                             host.maid_self_talk$setOverheardRequest(prepared.overheardRequest());
                         }
-                        return callback;
                     },
                     InterChatRequest::attachFormalCallback, callback -> site.client().chat(callback));
             // 正式请求已实际发出：此刻才标记进入正式阶段（关键词规划／建索引阶段不算），
