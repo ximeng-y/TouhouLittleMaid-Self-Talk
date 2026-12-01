@@ -105,9 +105,19 @@ final class InterChatFlow {
             S speaker, G manager, Q request, List<M> preparedMessages,
             Function<FormalBinding<S, G, Q, M>, C> construct,
             BiConsumer<Q, C> attach, Consumer<C> send) {
+        dispatchFormal(speaker, manager, request, preparedMessages, construct, callback -> {
+        }, attach, send);
+    }
+
+    /** 构造后的回调可在登记和发送前补充请求上下文，避免工厂 lambda 额外捕获派发参数。 */
+    static <S, G, Q, M, C> void dispatchFormal(
+            S speaker, G manager, Q request, List<M> preparedMessages,
+            Function<FormalBinding<S, G, Q, M>, C> construct, Consumer<C> configure,
+            BiConsumer<Q, C> attach, Consumer<C> send) {
         FormalBinding<S, G, Q, M> binding =
                 new FormalBinding<>(speaker, manager, request, requestMessages(preparedMessages));
         C callback = construct.apply(binding);
+        configure.accept(callback);
         attach.accept(binding.request(), callback);
         send.accept(callback);
     }
