@@ -7,6 +7,7 @@ import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMMessage;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.maidmod.selftalk.Config;
 import com.maidmod.selftalk.OverheardChatSavedData;
 import com.maidmod.selftalk.OverheardSummaryHost;
 import org.spongepowered.asm.mixin.Mixin;
@@ -73,7 +74,9 @@ public abstract class HistorySummaryCallbackMixin implements OverheardSummaryHos
             return;
         }
         maid.level().getServer().execute(() -> {
-            if (!context.token().isValid() || context.store() == null || context.coveredIds().isEmpty()) {
+            // 摘要请求发出后开关可能关闭：原生摘要仍照常完成，但不再让这批偷听资料退出有效范围
+            if (!Config.OVERHEARD_ENABLED.get() || !context.token().isValid()
+                    || context.store() == null || context.coveredIds().isEmpty()) {
                 return;
             }
             context.store().retireEffective(context.maidUuid(), context.coveredIds());

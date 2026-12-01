@@ -333,6 +333,10 @@ public final class MaidSelfTalkService {
             }
             callback = new SelfTalkCallback(chatManager, messages, welcome, keep,
                     broadcastRange, toolEnabled, token, effectiveArchiveData, false, captureContext);
+            CallbackMessagesHost host = CallbackMessagesHost.of(callback);
+            if (host != null) {
+                host.maid_self_talk$setOverheardRequest(prepared.overheardRequest());
+            }
             state.currentSelfTalkCallback = callback;
             client.chat(callback);
         } catch (Throwable t) {
