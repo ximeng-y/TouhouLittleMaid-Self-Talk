@@ -186,18 +186,18 @@ public final class MaidInterChatService {
         SelfTalkState.State state = SelfTalkState.get(maid.getId());
         state.interChatPending = true;
         state.interChatPendingSinceTick = maid.level().getServer().getTickCount();
-        InterChatCallback callback = new InterChatCallback(chatManager, prepared.messages(), peer, peerMessageId,
-                peerText,
-                broadcastRange, isResponder, chainRound, toolEnabled, chain, request,
-                SelfTalkRequestToken.capture(maid.getId()));
-        CallbackMessagesHost host = CallbackMessagesHost.of(callback);
-        if (host != null) {
-            host.maid_self_talk$setOverheardRequest(prepared.overheardRequest());
-        }
-        // 构造器已创建等待气泡：先登记资源，再调用可能同步失败的外部客户端。
-        request.attachFormalCallback(callback);
         try {
-            site.client().chat(callback);
+            InterChatFlow.dispatchFormal(maid, chatManager, request, prepared.messages(),
+                    binding -> new InterChatCallback(binding, peer, peerMessageId, peerText,
+                            broadcastRange, isResponder, chainRound, toolEnabled, chain,
+                            SelfTalkRequestToken.capture(binding.speaker().getId())),
+                    callback -> {
+                        CallbackMessagesHost host = CallbackMessagesHost.of(callback);
+                        if (host != null) {
+                            host.maid_self_talk$setOverheardRequest(prepared.overheardRequest());
+                        }
+                    },
+                    InterChatRequest::attachFormalCallback, callback -> site.client().chat(callback));
             // 正式请求已实际发出：此刻才标记进入正式阶段（关键词规划／建索引阶段不算），
             // 链上第 3 轮起的交接校验以此为准；回调资源已在发送前绑定
             chain.markFormalPhase(maid);
@@ -310,13 +310,9 @@ public final class MaidInterChatService {
     private static LLMMessage renderWindowMessage(UUID messageId, LLMMessage message,
                                                   UUID speakerId, String speakerName,
                                                   UUID receiverId, String receiverName) {
-        String rendered = "Inter-chat history\n"
-                + "Message UUID: " + messageId + "\n"
-                + "Speaker: " + SelfTalkPrompts.singleLineName(speakerName) + " (" + speakerId + ")\n"
-                + "Receiver at the time: " + SelfTalkPrompts.singleLineName(receiverName)
-                + " (" + receiverId + ")\n"
-                + "Original message:\n"
-                + message.message();
+        String rendered = InterChatFlow.renderHistory(messageId, speakerId,
+                SelfTalkPrompts.singleLineName(speakerName), receiverId,
+                SelfTalkPrompts.singleLineName(receiverName), message.message());
         return new LLMMessage(message.role(), rendered, message.gameTime(),
                 message.toolCalls(), message.toolCallId());
     }
