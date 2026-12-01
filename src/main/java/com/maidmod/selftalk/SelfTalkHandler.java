@@ -5,7 +5,6 @@ import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMSite;
 import com.github.tartaricacid.touhoulittlemaid.api.event.MaidTickEvent;
 import com.github.tartaricacid.touhoulittlemaid.config.subconfig.AIConfig;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.google.common.collect.Maps;
 import com.maidmod.selftalk.network.SelfTalkPackets;
 import com.maidmod.selftalk.persona.PersonaSplitService;
 import net.minecraft.server.MinecraftServer;
@@ -55,15 +54,8 @@ import java.util.UUID;
  */
 public final class SelfTalkHandler {
 
-    /** 玩家 UUID -> 登录时刻（服务器 tick，与欢迎窗口判定同基准） */
-    private static final Map<UUID, Long> PLAYER_LOGIN_TICKS = Maps.newHashMap();
-
-    /** 欢迎语秒级闸门：上次放行的服务器秒（serverTick / 20）与该秒内已放行次数（仅服务端主线程访问） */
-    private static long lastDispatchSecond = -1;
-    private static int dispatchCountThisSecond = 0;
-
-    /** 自话闸门：下次允许自话放行的服务器 tick（仅服务端主线程访问；互聊发起者共用此闸门） */
-    private static long nextSelfTalkAllowedTick = 0;
+    /** 登录窗口与两类额度（服务器 tick，仅服务端主线程访问） */
+    private static final AutomaticDispatchRules.Runtime AUTOMATIC_RUNTIME = new AutomaticDispatchRules.Runtime();
 
     /** 互聊候选均不可用（pending/无 AI）时的短退避（tick）：避免每 tick 重复 AABB 实体扫描 */
     private static final int RESPONDER_RETRY_TICKS = 2 * 20;
@@ -164,65 +156,59 @@ public final class SelfTalkHandler {
         }
         // 总开关关闭：只在超时维护与清扫之后、欢迎和自动触发之前返回。
         // 关闭期间不新增自动触发；未发送的顺延队列就地丢弃（丢弃与准备作废由服务端 END tick 统一执行）
-        if (!Config.ENABLED.get()) {
+        // 按原顺序惰性读取前置条件；睡眠门先于欢迎、自话和互聊的额度获取。
+        class MaidPrerequisites implements AutomaticDispatchRules.Prerequisites {
+            private MaidAIChatManager chatManager;
+            private UUID ownerUuid;
+            @Override public boolean enabled() { return Config.ENABLED.get(); }
+            @Override public boolean managerAvailable() {
+                chatManager = maid.getAiChatManager();
+                return chatManager != null;
+            }
+            @Override public boolean aiEnabled() { return AIConfig.LLM_ENABLED.get(); }
+            @Override public boolean siteAvailable() {
+                LLMSite site = chatManager.getLLMSite();
+                return site != null && site.enabled();
+            }
+            @Override public boolean personaAvailable() { return MaidPersonaRuntime.hasUsablePersona(maid); }
+            @Override public boolean ownerPresent() {
+                ownerUuid = maid.getOwnerUUID();
+                return ownerUuid != null;
+            }
+            @Override public boolean sleeping() { return maid.isSleeping(); }
+            @Override public boolean sleepQuiet() {
+                return PlayerSettingsStore.isSleepQuietForMaid(level.getServer(), maid);
+            }
+        }
+        MaidPrerequisites prerequisites = new MaidPrerequisites();
+        if (!AutomaticDispatchRules.ready(prerequisites)) {
             return;
         }
-        // AI 前置门槛
-        MaidAIChatManager chatManager = maid.getAiChatManager();
-        if (chatManager == null) {
-            return;
-        }
-        if (!AIConfig.LLM_ENABLED.get()) {
-            return;
-        }
-        LLMSite site = chatManager.getLLMSite();
-        if (site == null || !site.enabled()) {
-            return;
-        }
-        // 无人设（原版模式按 TLM 口径；四栏模式按四栏内容）→ 不触发，不自动生成人设
-        if (!MaidPersonaRuntime.hasUsablePersona(maid)) {
-            return;
-        }
-        UUID ownerUuid = maid.getOwnerUUID();
-        // 无主人的女仆不触发
-        if (ownerUuid == null) {
-            return;
-        }
-        // 睡眠 gate(置顶,先于一切槽位获取):女仆睡觉且玩家开启「睡觉时安静」→ 本 tick 不触发
-        // 自话/互聊/欢迎;醒来后自然重试(欢迎语窗口期内醒来自动补,过期则错过,与现有窗口语义一致)
-        if (maid.isSleeping() && PlayerSettingsStore.isSleepQuietForMaid(level.getServer(), maid)) {
-            return;
-        }
+        UUID ownerUuid = prerequisites.ownerUuid;
 
         // 忙判定与派发闸门共用同一口径（在途自话/互聊/玩家 chat/规划/人设拆分/睡觉安静）
         boolean busy = SelfTalkDispatcher.isBusy(maid, state);
 
         // 欢迎检查（优先于自话，一次性、需空闲；忙时窗口期内每 tick 自然重试）
-        if (!busy && Config.WELCOME_ENABLED.get() && !state.welcomedPlayers.contains(ownerUuid)) {
-            Long loginTick = PLAYER_LOGIN_TICKS.get(ownerUuid);
-            // 主人必须仍在线：玩家已全部退出时不再触发欢迎（避免无玩家空耗 token）
-            // 欢迎语同样受玩家设置约束：全局或单只关闭时跳过（不标记 welcomed，
-            // 窗口期内每 tick 自然重试，窗口过期放弃），与自话语义一致
-            if (loginTick != null && maid.getOwner() != null
-                    && serverTick - loginTick <= Config.WELCOME_WINDOW_TICKS.get()) {
-                if (!PlayerSettingsStore.isSelfTalkEnabledForMaid(level.getServer(), maid)) {
-                    return;
-                }
-                // 欢迎语闸门未放行则不标记、不发请求，窗口期内每 tick 自然重试
-                if (!tryAcquireWelcomeSlot(serverTick)) {
-                    return;
-                }
-                boolean triggered = MaidSelfTalkService.triggerSelfTalk(maid, true,
-                        Config.STATE1_KEEP_SELF_TALK_COUNT.get(), Config.STATE1_PLAYER_RANGE.get());
-                if (triggered) {
-                    // 同步派发成功或异步受理才标记：同步派发失败（false）时不标记、不加冷却，
-                    // 窗口期内按既有规则每 tick 重试（欢迎语每秒闸门照常约束）
-                    state.welcomedPlayers.add(ownerUuid);
-                    applyCooldown(state, serverTick,
-                            Config.STATE1_MIN_INTERVAL.get(), Config.STATE1_MAX_INTERVAL.get());
-                }
-                return;
-            }
+        if (AutomaticDispatchRules.welcome(AUTOMATIC_RUNTIME, state.welcomedPlayers, ownerUuid, serverTick,
+                new AutomaticDispatchRules.WelcomeAttempt() {
+                    @Override public boolean busy() { return busy; }
+                    @Override public boolean enabled() { return Config.WELCOME_ENABLED.get(); }
+                    @Override public boolean ownerOnline() { return maid.getOwner() != null; }
+                    @Override public int windowTicks() { return Config.WELCOME_WINDOW_TICKS.get(); }
+                    @Override public boolean playerEnabled() {
+                        return PlayerSettingsStore.isSelfTalkEnabledForMaid(level.getServer(), maid);
+                    }
+                    @Override public boolean acquireSlot() { return tryAcquireWelcomeSlot(serverTick); }
+                    @Override public boolean trigger() {
+                        return MaidSelfTalkService.triggerSelfTalk(maid, true,
+                                Config.STATE1_KEEP_SELF_TALK_COUNT.get(), Config.STATE1_PLAYER_RANGE.get());
+                    }
+                    @Override public int cooldownTicks() {
+                        return Config.randomIntervalTicks(Config.STATE1_MIN_INTERVAL.get(), Config.STATE1_MAX_INTERVAL.get());
+                    }
+                }, next -> state.nextTriggerTick = next)) {
+            return;
         }
 
         // 空闲时先派发顺延队列里的请求（若有），派发后若变忙则本 tick 不再触发新请求
@@ -238,97 +224,58 @@ public final class SelfTalkHandler {
         if (Config.INTER_CHAT_ENABLED.get() && serverTick >= state.nextInterChatTriggerTick) {
             // 玩家独立设置：管理员允许玩家配置时，检查该女仆主人及其单只名单（1.1.2 起离线亦可读）
             if (PlayerSettingsStore.isInterChatEnabledForMaid(level.getServer(), maid)) {
-                // 互聊对锁：本女仆正与他人连续互聊中，不能发起新互聊，短退避后重试
-                if (SelfTalkDispatcher.isMaidInterChatLocked(maid, serverTick)) {
-                    state.nextInterChatTriggerTick = serverTick + RESPONDER_RETRY_TICKS;
-                } else if (hasPlayerNearby(maid, Config.INTER_CHAT_PLAYER_RANGE.get())) {
-                    List<EntityMaid> nearbyMaids = findNearbyMaids(maid, Config.INTER_CHAT_MAID_RANGE.get());
-                    if (nearbyMaids.isEmpty()) {
-                        // 附近无其他女仆：同样短退避，避免每 tick 空扫 AABB
-                        state.nextInterChatTriggerTick = serverTick + RESPONDER_RETRY_TICKS;
-                    } else {
-                        EntityMaid responder = pickAvailableResponder(nearbyMaids, level);
-                        if (responder != null) {
-                            if (!tryAcquireSelfTalkSlot(serverTick)) {
-                                // 共享闸门未放行：随机退避 8~15 秒再试，不发请求
-                                state.nextInterChatTriggerTick = serverTick + Config.randomIntervalTicks(8, 15);
-                            } else {
-                                // 空闲立即派发、忙则顺延（dispatcher 内部处理），随后设置互聊冷却
-                                SelfTalkDispatcher.requestInterChatInitiator(maid, responder,
-                                        Config.INTER_CHAT_PLAYER_RANGE.get());
-                                applyInterChatCooldown(state, serverTick,
-                                        Config.INTER_CHAT_MIN_INTERVAL.get(), Config.INTER_CHAT_MAX_INTERVAL.get());
-                                return;
+                if (AutomaticDispatchRules.interChat(serverTick, RESPONDER_RETRY_TICKS,
+                        new AutomaticDispatchRules.InterChatAttempt<EntityMaid>() {
+                            @Override public boolean pairLocked() {
+                                return SelfTalkDispatcher.isMaidInterChatLocked(maid, serverTick);
                             }
-                        } else {
-                            // 候选全部在途/无 AI/被对锁：短退避避免每 tick 重扫实体，pending 秒~分钟级后自然重试
-                            state.nextInterChatTriggerTick = serverTick + RESPONDER_RETRY_TICKS;
-                        }
-                    }
-                } else {
-                    // 附近无玩家：同样短退避，避免每 tick 重复查询附近玩家
-                    state.nextInterChatTriggerTick = serverTick + RESPONDER_RETRY_TICKS;
+                            @Override public boolean playerNearby() {
+                                return hasPlayerNearby(maid, Config.INTER_CHAT_PLAYER_RANGE.get());
+                            }
+                            @Override public EntityMaid responder() {
+                                List<EntityMaid> nearbyMaids = findNearbyMaids(maid, Config.INTER_CHAT_MAID_RANGE.get());
+                                return nearbyMaids.isEmpty() ? null : pickAvailableResponder(nearbyMaids, level);
+                            }
+                            @Override public boolean acquireSlot() { return tryAcquireSelfTalkSlot(serverTick); }
+                            @Override public int retryTicks() { return Config.randomIntervalTicks(8, 15); }
+                            @Override public void request(EntityMaid responder) {
+                                SelfTalkDispatcher.requestInterChatInitiator(maid, responder, Config.INTER_CHAT_PLAYER_RANGE.get());
+                            }
+                            @Override public int cooldownTicks() {
+                                return Config.randomIntervalTicks(Config.INTER_CHAT_MIN_INTERVAL.get(), Config.INTER_CHAT_MAX_INTERVAL.get());
+                            }
+                        }, next -> state.nextInterChatTriggerTick = next)) {
+                    return;
                 }
             }
         }
 
-        // 冷却期
-        if (serverTick < state.nextTriggerTick) {
-            return;
-        }
-
-        // 互聊对锁：本人正在与他人连续互聊中（含链上交接的间隙——本人 pending 已清、队列已空，
-        // 但对方正在生成回复），本次自话直接放弃，不消耗共享闸门额度、不掷自话冷却。
-        // 必须置于上方互聊触发段之后（其本身也依赖对锁分支），且位于冷却检查之后（冷却未到先省下开销）
-        if (SelfTalkDispatcher.isMaidInterChatLocked(maid, serverTick)) {
-            return;
-        }
-
-        // 态判定：主人在线 → 态 1；主人离线 → 附近有玩家才触发（态 2）
-        boolean ownerOnline = maid.getOwner() != null;
-        if (ownerOnline) {
-            if (!Config.STATE1_ENABLED.get()) {
-                return;
+        // 自话位于互聊尝试之后；冷却先于对锁，对锁先于额度和随机抽样。
+        AutomaticDispatchRules.selfTalk(serverTick, state.nextTriggerTick, new AutomaticDispatchRules.SelfTalkAttempt() {
+            @Override public boolean pairLocked() { return SelfTalkDispatcher.isMaidInterChatLocked(maid, serverTick); }
+            @Override public boolean ownerOnline() { return maid.getOwner() != null; }
+            @Override public boolean stateEnabled(boolean online) {
+                return online ? Config.STATE1_ENABLED.get() : Config.STATE2_ENABLED.get();
             }
-            // 玩家独立设置：管理员允许玩家配置时，检查该女仆主人及其单只名单（1.1.2 起离线亦可读）
-            if (!PlayerSettingsStore.isSelfTalkEnabledForMaid(level.getServer(), maid)) {
-                return;
+            @Override public boolean playerEnabled() {
+                return PlayerSettingsStore.isSelfTalkEnabledForMaid(level.getServer(), maid);
             }
-            if (!hasPlayerNearby(maid, Config.STATE1_PLAYER_RANGE.get())) {
-                return;
+            @Override public boolean playerNearby(boolean online) {
+                return hasPlayerNearby(maid, online ? Config.STATE1_PLAYER_RANGE.get() : Config.STATE2_PLAYER_RANGE.get());
             }
-            if (!tryAcquireSelfTalkSlot(serverTick)) {
-                // 自话闸门未放行：随机退避 8~15 秒再试，不发请求
-                state.nextTriggerTick = serverTick + Config.randomIntervalTicks(8, 15);
-                return;
+            @Override public boolean acquireSlot() { return tryAcquireSelfTalkSlot(serverTick); }
+            @Override public int retryTicks() { return Config.randomIntervalTicks(8, 15); }
+            @Override public void request(boolean online) {
+                SelfTalkDispatcher.requestSelfTalk(maid,
+                        online ? Config.STATE1_KEEP_SELF_TALK_COUNT.get() : Config.STATE2_KEEP_SELF_TALK_COUNT.get(),
+                        online ? Config.STATE1_PLAYER_RANGE.get() : Config.STATE2_PLAYER_RANGE.get());
             }
-            // 空闲立即派发、忙则顺延、冲突/满则吞（dispatcher 内部处理）；无论何种结果都施加冷却，
-            // 避免被吞/派发失败时每 tick 重试形成风暴
-            SelfTalkDispatcher.requestSelfTalk(maid,
-                    Config.STATE1_KEEP_SELF_TALK_COUNT.get(), Config.STATE1_PLAYER_RANGE.get());
-            applyCooldown(state, serverTick,
-                    Config.STATE1_MIN_INTERVAL.get(), Config.STATE1_MAX_INTERVAL.get());
-        } else {
-            if (!Config.STATE2_ENABLED.get()) {
-                return;
+            @Override public int cooldownTicks(boolean online) {
+                return Config.randomIntervalTicks(
+                        online ? Config.STATE1_MIN_INTERVAL.get() : Config.STATE2_MIN_INTERVAL.get(),
+                        online ? Config.STATE1_MAX_INTERVAL.get() : Config.STATE2_MAX_INTERVAL.get());
             }
-            // 1.1.2 起玩家设置随世界存档（overworld），主人离线（态 2）同样检查玩家设置并生效
-            if (!PlayerSettingsStore.isSelfTalkEnabledForMaid(level.getServer(), maid)) {
-                return;
-            }
-            if (!hasPlayerNearby(maid, Config.STATE2_PLAYER_RANGE.get())) {
-                return;
-            }
-            if (!tryAcquireSelfTalkSlot(serverTick)) {
-                // 自话闸门未放行：随机退避 8~15 秒再试，不发请求
-                state.nextTriggerTick = serverTick + Config.randomIntervalTicks(8, 15);
-                return;
-            }
-            SelfTalkDispatcher.requestSelfTalk(maid,
-                    Config.STATE2_KEEP_SELF_TALK_COUNT.get(), Config.STATE2_PLAYER_RANGE.get());
-            applyCooldown(state, serverTick,
-                    Config.STATE2_MIN_INTERVAL.get(), Config.STATE2_MAX_INTERVAL.get());
-        }
+        }, next -> state.nextTriggerTick = next);
     }
 
     @SubscribeEvent
@@ -338,7 +285,7 @@ public final class SelfTalkHandler {
             // 客户端在迁移后才进入可发设置包的 PLAY 阶段，无竞态）
             SelfTalkMigration.migrate(serverPlayer);
             // 记录服务器全局 tick，与欢迎窗口判定的计时基准一致（跨维度统一）
-            PLAYER_LOGIN_TICKS.put(serverPlayer.getUUID(), (long) serverPlayer.server.getTickCount());
+            AUTOMATIC_RUNTIME.login(serverPlayer.getUUID(), serverPlayer.server.getTickCount());
             // 预制复用 custom/ 告警通知：本会话内该主人首次上线时按其名下女仆的具名目录合并私信一次
             try {
                 PrebuiltCustomEntries.of(serverPlayer.server).onPlayerLogin(serverPlayer);
@@ -351,7 +298,7 @@ public final class SelfTalkHandler {
     @SubscribeEvent
     public static void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         UUID uuid = event.getEntity().getUUID();
-        PLAYER_LOGIN_TICKS.remove(uuid);
+        AUTOMATIC_RUNTIME.logout(uuid);
         // 清掉所有女仆对该玩家的欢迎标记：每次登录的欢迎窗口内欢迎一次
         SelfTalkState.removeWelcomeForPlayer(uuid);
         // 清理网络限流条目，防长期多人服务端内存缓慢增长
@@ -412,10 +359,7 @@ public final class SelfTalkHandler {
         InterChatChain.dropAll();
         SelfTalkDispatcher.dropAll();
         HistoryRetrievalCache.dropAll();
-        PLAYER_LOGIN_TICKS.clear();
-        lastDispatchSecond = -1;
-        dispatchCountThisSecond = 0;
-        nextSelfTalkAllowedTick = 0;
+        AUTOMATIC_RUNTIME.reset();
         lastCleanupTick = 0;
         // 预制复用库写出脏文件并释放内存缓存
         SelfTalkReuseStore.release(event.getServer());
@@ -721,7 +665,7 @@ public final class SelfTalkHandler {
     static boolean hasPlayerNearby(EntityMaid maid, double range) {
         AABB box = maid.getBoundingBox().inflate(range);
         List<ServerPlayer> players = maid.level().getEntitiesOfClass(ServerPlayer.class, box,
-                p -> p.isAlive() && !p.isSpectator());
+                p -> AutomaticDispatchRules.nearbyPlayer(p.isAlive(), p::isSpectator));
         return !players.isEmpty();
     }
 
@@ -770,10 +714,7 @@ public final class SelfTalkHandler {
             }
             available.add(m);
         }
-        if (available.isEmpty()) {
-            return null;
-        }
-        return available.get((int) (Math.random() * available.size()));
+        return AutomaticDispatchRules.chooseResponder(available, Math::random);
     }
 
     /**
@@ -842,31 +783,12 @@ public final class SelfTalkHandler {
         return false;
     }
 
-    /** 触发成功后设置自话冷却：区间内随机（tick），每次触发后重新随机 */
-    private static void applyCooldown(SelfTalkState.State state, long serverTick, int minSeconds, int maxSeconds) {
-        state.nextTriggerTick = serverTick + Config.randomIntervalTicks(minSeconds, maxSeconds);
-    }
-
-    /** 触发成功后设置互聊冷却：与自话冷却独立 */
-    private static void applyInterChatCooldown(SelfTalkState.State state, long serverTick, int minSeconds, int maxSeconds) {
-        state.nextInterChatTriggerTick = serverTick + Config.randomIntervalTicks(minSeconds, maxSeconds);
-    }
-
     /**
      * 欢迎语秒级闸门：本秒（serverTick / 20）额度未用完才放行，放行即消耗一个额度。
      * 被限流时调用方必须放弃本次触发（不发请求），窗口期内每 tick 自然重试。
      */
     private static boolean tryAcquireWelcomeSlot(long serverTick) {
-        long second = serverTick / 20;
-        if (second != lastDispatchSecond) {
-            lastDispatchSecond = second;
-            dispatchCountThisSecond = 0;
-        }
-        if (dispatchCountThisSecond >= Config.MAX_TRIGGER_PER_SECOND.get()) {
-            return false;
-        }
-        dispatchCountThisSecond++;
-        return true;
+        return AUTOMATIC_RUNTIME.acquireWelcome(serverTick, Config.MAX_TRIGGER_PER_SECOND.get());
     }
 
     /**
@@ -875,11 +797,7 @@ public final class SelfTalkHandler {
      * 被限流时调用方必须放弃本次触发（不发请求），仅内部退避重试。
      */
     private static boolean tryAcquireSelfTalkSlot(long serverTick) {
-        if (serverTick < nextSelfTalkAllowedTick) {
-            return false;
-        }
-        nextSelfTalkAllowedTick = serverTick + Config.randomIntervalTicks(
-                Config.SELF_TALK_MIN_INTERVAL.get(), Config.SELF_TALK_MAX_INTERVAL.get());
-        return true;
+        return AUTOMATIC_RUNTIME.acquireSelfTalk(serverTick, () -> Config.randomIntervalTicks(
+                Config.SELF_TALK_MIN_INTERVAL.get(), Config.SELF_TALK_MAX_INTERVAL.get()));
     }
 }

@@ -31,9 +31,7 @@ import java.util.Map;
 public final class InterChatChain {
 
     /** chainId -> 链（仅服务端主线程访问） */
-    private static final Map<Long, InterChatChain> CHAINS = new HashMap<>();
-    /** 女仆实体 ID -> 当前所在链 ID（同一时刻一只女仆至多参与一条链） */
-    private static final Map<Integer, Long> ACTIVE_BY_MAID = new HashMap<>();
+    private static final InterChatChainRegistry<InterChatChain> REGISTRY = new InterChatChainRegistry<>();
     /** 链 ID 分配器（进程内单调递增，0 保留给「非互聊」） */
     private static long nextChainId = 1;
 
@@ -179,15 +177,13 @@ public final class InterChatChain {
         long id = nextChainId++;
         boolean overheardHit = first.getRandom().nextDouble() < Config.OVERHEARD_INJECT_PROBABILITY.get();
         InterChatChain chain = new InterChatChain(id, first, second, overheardHit);
-        CHAINS.put(id, chain);
-        ACTIVE_BY_MAID.put(chain.firstMaidId, id);
-        ACTIVE_BY_MAID.put(chain.secondMaidId, id);
+        REGISTRY.put(id, chain, chain.firstMaidId, chain.secondMaidId);
         return chain;
     }
 
     /** 按链 ID 取链；已释放或 ID 无效返回 null */
     public static InterChatChain of(long id) {
-        return id == 0 ? null : CHAINS.get(id);
+        return id == 0 ? null : REGISTRY.get(id);
     }
 
     /** 该女仆当前所在的活动链；不在任何链中返回 null */
@@ -195,8 +191,8 @@ public final class InterChatChain {
         if (maid == null) {
             return null;
         }
-        Long id = ACTIVE_BY_MAID.get(maid.getId());
-        return id == null ? null : CHAINS.get(id);
+        Long id = REGISTRY.activeId(maid.getId());
+        return id == null ? null : REGISTRY.get(id);
     }
 
     /**
@@ -214,35 +210,22 @@ public final class InterChatChain {
 
     /** 按链 ID 释放（续接请求被吞、派发失败等只有 ID 可用的路径） */
     public static void releaseById(long chainId) {
-        InterChatChain chain = CHAINS.remove(chainId);
-        if (chain == null) {
-            return;
-        }
         // 解锁不依赖正式回调是否存在，规划阶段或顺延阶段结束也必须立即释放本链的锁。
-        SelfTalkDispatcher.unlockMaidForChain(chain.firstMaidId, chainId);
-        SelfTalkDispatcher.unlockMaidForChain(chain.secondMaidId, chainId);
-        // 链释放即脱离参与者对请求的持有：回调侧已持有链/请求的直接引用，按自身停止标记继续判定；
-        // 不让链内状态长期拖住请求身份（状态表与静态 CURRENT 由请求自身按对象身份解除）
-        for (Participant p : chain.participants.values()) {
-            if (p.request != null) {
-                p.request.detachChain();
+        REGISTRY.release(chainId, SelfTalkDispatcher::unlockMaidForChain, chain -> {
+            // 链释放即脱离参与者对请求的持有：回调侧已持有链/请求的直接引用，按自身停止标记继续判定；
+            // 不让链内状态长期拖住请求身份（状态表与静态 CURRENT 由请求自身按对象身份解除）
+            for (Participant p : chain.participants.values()) {
+                if (p.request != null) {
+                    p.request.detachChain();
+                }
+                p.request = null;
             }
-            p.request = null;
-        }
-        clearActive(chain.firstMaidId, chainId);
-        clearActive(chain.secondMaidId, chainId);
-    }
-
-    private static void clearActive(int maidId, long chainId) {
-        Long current = ACTIVE_BY_MAID.get(maidId);
-        if (current != null && current == chainId) {
-            ACTIVE_BY_MAID.remove(maidId);
-        }
+        });
     }
 
     /** 女仆死亡／卸载／状态清扫时释放其所在链（双方一并结束） */
     public static void onMaidRemoved(int maidId) {
-        Long id = ACTIVE_BY_MAID.get(maidId);
+        Long id = REGISTRY.activeId(maidId);
         if (id != null) {
             releaseById(id);
         }
@@ -255,13 +238,12 @@ public final class InterChatChain {
      * 编号复用会让旧请求按编号命中新世界的链。
      */
     public static void dropAll() {
-        CHAINS.clear();
-        ACTIVE_BY_MAID.clear();
+        REGISTRY.clear();
     }
 
     /** 当前活动链数（自检与诊断用） */
     static int size() {
-        return CHAINS.size();
+        return REGISTRY.size();
     }
 
     // ===== 自检可见（仅自检使用，不构成公共 API） =====
@@ -270,9 +252,7 @@ public final class InterChatChain {
     static InterChatChain createForSelfCheck(int firstMaidId, int secondMaidId) {
         long id = nextChainId++;
         InterChatChain chain = new InterChatChain(id, firstMaidId, secondMaidId, false);
-        CHAINS.put(id, chain);
-        ACTIVE_BY_MAID.put(firstMaidId, id);
-        ACTIVE_BY_MAID.put(secondMaidId, id);
+        REGISTRY.put(id, chain, firstMaidId, secondMaidId);
         return chain;
     }
 
@@ -283,7 +263,7 @@ public final class InterChatChain {
 
     /** 自检：该女仆当前活动链 ID（无则 -1） */
     static long activeIdForSelfCheck(int maidId) {
-        Long id = ACTIVE_BY_MAID.get(maidId);
+        Long id = REGISTRY.activeId(maidId);
         return id == null ? -1 : id;
     }
 
@@ -414,11 +394,11 @@ public final class InterChatChain {
      * 只清人设缓存，不动历史召回（历史与人设的召回互不影响）；女仆不在任何链上时无副作用。
      */
     public static void invalidatePersonaRecall(int maidId) {
-        Long chainId = ACTIVE_BY_MAID.get(maidId);
+        Long chainId = REGISTRY.activeId(maidId);
         if (chainId == null) {
             return;
         }
-        InterChatChain chain = CHAINS.get(chainId);
+        InterChatChain chain = REGISTRY.get(chainId);
         if (chain == null) {
             return;
         }
