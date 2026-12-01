@@ -65,7 +65,8 @@ public final class CompressionHistoryPolicy {
 
     /** 冻结本次摘要覆盖的偷听有效原文；没有有效原文或取不到世界时返回 null */
     private static OverheardSummaryHost.Context freezeOverheard(EntityMaid maid) {
-        if (maid == null || maid.level().getServer() == null) {
+        if (!Config.OVERHEARD_ENABLED.get()
+                || maid == null || maid.level().getServer() == null) {
             return null;
         }
         OverheardChatStore store = OverheardChatSavedData.storeOf(maid.level().getServer());
