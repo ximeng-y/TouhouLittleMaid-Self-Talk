@@ -93,7 +93,7 @@ public final class OverheardChatService {
      * 最终公共广播 TAIL 调用：消费本线程的有效来源一次并采集。
      * <p>
      * 无有效来源（控制台、命令方块、冒用执行者、其他 mod 的直接广播）直接返回；
-     * 关闭总开关时停止采集新的偷听聊天，已有记忆保留。
+     * 自动聊天总开关或偷听开关任一关闭时停止采集新的偷听聊天，已有记忆保留。
      *
      * @param content    本次实际广播对象的纯正文
      * @param playerName 本次广播使用的发送时显示名（含队伍前缀等修饰）；为空时回退账号名
@@ -104,7 +104,8 @@ public final class OverheardChatService {
             return;
         }
         SCOPE.set(scope.consume());
-        if (!Config.ENABLED.get() || content == null || content.isBlank()) {
+        if (!Config.ENABLED.get() || !Config.OVERHEARD_ENABLED.get()
+                || content == null || content.isBlank()) {
             return;
         }
         ServerPlayer player = scope.player();

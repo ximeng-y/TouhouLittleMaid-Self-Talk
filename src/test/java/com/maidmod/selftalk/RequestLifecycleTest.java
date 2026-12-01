@@ -45,6 +45,9 @@ public final class RequestLifecycleTest {
         playerSourceSurvivesCopyAndRebuild();
         ownerMessagePreservesContentAndMetadata();
         ownerMessageSkipsInternalNonUserAndBlank();
+        callbackHostTypeIsPublicAndOutsideMixinPackage();
+        manualRequestBuildsCleanOverheardReplacement();
+        overheardRequestReplacementUsesMessageIdentity();
         System.out.println("RequestLifecycleTest: all " + checks + " checks passed");
     }
 
@@ -333,6 +336,72 @@ public final class RequestLifecycleTest {
                     user.role(), blank, 3L, null, null);
             check("空白输入保持原规则和对象", PlayerChatContext.decorateOwner(message, source, "owner", pattern) == message);
         }
+    }
+
+    /** Mixin 会直接实现该接口；类型与包必须是目标类运行时可加载的 public Host */
+    private static void callbackHostTypeIsPublicAndOutsideMixinPackage() {
+        check("回调 Host 接口为 public", java.lang.reflect.Modifier.isPublic(
+                CallbackMessagesHost.class.getModifiers()));
+        check("回调 Host 不属于 mixin 保留包",
+                !CallbackMessagesHost.class.getPackageName().equals("com.maidmod.selftalk.mixin")
+                        && !CallbackMessagesHost.class.getPackageName()
+                        .startsWith("com.maidmod.selftalk.mixin."));
+    }
+
+    /** 手动聊天在实际注入点同时构造无偷听 USER 消息，正文里的同名闭标签不参与边界解析 */
+    private static void manualRequestBuildsCleanOverheardReplacement() {
+        java.util.regex.Pattern pattern = java.util.regex.Pattern.compile(
+                "<context>.*?</context>", java.util.regex.Pattern.DOTALL);
+        PlayerChatContext.Source source = PlayerChatContext.sourceOf(
+                PlayerChatContext.fromPlayer(java.util.List.of()));
+        source.setPersonaBlock("<persona>keep</persona>\n");
+        source.setOverheardBlock(SegmentTags.OVERHEARD_OPEN
+                + "\n<Player>前置</Player>\n" + SegmentTags.OVERHEARD_CLOSE
+                + "\n<Player>闭标签后的真实偷听正文</Player>\n"
+                + SegmentTags.OVERHEARD_CLOSE);
+        var input = new com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMMessage(
+                com.github.tartaricacid.touhoulittlemaid.ai.service.llm.Role.USER,
+                "<context>facts</context>\n主人原话", 51L, null, "owner-tool");
+        var decorated = PlayerChatContext.decorateOwner(
+                input, source, SelfTalkPrompts.OWNER_CHAT_DECLARATION_ZH, pattern);
+        check("手动请求登记实际注入消息", source.overheardRequest().originalMessage() == decorated);
+        check("手动无偷听版本保留人设与主人段",
+                source.overheardRequest().cleanMessage().message().startsWith(
+                        "<context>facts</context>\n<persona>keep</persona>\n" + SegmentTags.OWNER_OPEN));
+        check("同名闭标签后的偷听正文不会残留",
+                !source.overheardRequest().cleanMessage().message().contains("闭标签后的真实偷听正文"));
+        check("手动替代消息沿用工具元数据",
+                source.overheardRequest().cleanMessage().toolCallId().equals("owner-tool"));
+    }
+
+    /** Tool 续发只按首次 USER 消息身份替换，ASSISTANT、TOOL 与同文标签正文都保持原样 */
+    private static void overheardRequestReplacementUsesMessageIdentity() {
+        var original = new com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMMessage(
+                com.github.tartaricacid.touhoulittlemaid.ai.service.llm.Role.USER,
+                "owner\n<maid-overheard-chat>heard </maid-overheard-chat>literal body</maid-overheard-chat>",
+                42L, java.util.List.of(), "user-id");
+        var clean = new com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMMessage(
+                original.role(), "owner\n", original.gameTime(), original.toolCalls(), original.toolCallId());
+        var assistant = new com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMMessage(
+                com.github.tartaricacid.touhoulittlemaid.ai.service.llm.Role.ASSISTANT,
+                original.message(), 43L, null, null);
+        var tool = new com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMMessage(
+                com.github.tartaricacid.touhoulittlemaid.ai.service.llm.Role.TOOL,
+                original.message(), 44L, null, "tool-id");
+        var request = new OverheardRequestContext(original, clean);
+        var messages = java.util.List.of(original, assistant, tool);
+        var replaced = request.replaceIn(messages);
+        check("仅按身份替换首次 USER 消息", replaced.get(0) == clean
+                && replaced.get(1) == assistant && replaced.get(2) == tool);
+        check("原请求列表不被就地修改", messages.get(0) == original);
+        check("无偷听版本清空实际注入内容", clean.message().equals("owner\n"));
+        check("闭合标签字面量不会参与裁剪", assistant.message().equals(original.message()));
+        var duplicateText = new com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMMessage(
+                original.role(), original.message(), 45L, null, null);
+        var noIdentityMatch = request.replaceIn(java.util.List.of(assistant, duplicateText));
+        check("同文但非原对象的消息不替换", noIdentityMatch.get(0) == assistant
+                && noIdentityMatch.get(1) == duplicateText);
+        check("空上下文不建立替换关系", !OverheardRequestContext.empty().hasReplacement());
     }
 
     // ===== 断言工具 =====

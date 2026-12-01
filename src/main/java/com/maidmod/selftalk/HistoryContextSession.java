@@ -45,7 +45,8 @@ public final class HistoryContextSession {
      * <p>
      * 该标志来自实际注入编号相对有效集合的增量，不扫描 XML、摘要或旧历史推断。
      */
-    public record PreparedRequest(List<LLMMessage> messages, HistoryContextMode mode, boolean overheardEvent) {
+    public record PreparedRequest(List<LLMMessage> messages, HistoryContextMode mode, boolean overheardEvent,
+                                  OverheardRequestContext overheardRequest) {
     }
 
     /**
@@ -179,6 +180,10 @@ public final class HistoryContextSession {
     /** 本次规划的目标开关（供规划消息构造使用，与规划会话同源） */
     private boolean planningHistoryEnabled;
     private boolean planningPersonaEnabled;
+    /** 上一次规划请求实际是否组装了非空偷听资料，仅用于关闭后的纠正脱敏 */
+    private boolean previousPlanningHadOverheard;
+    /** 本轮最终 USER 消息与无偷听替代版本；工具续发按对象身份替换 */
+    private OverheardRequestContext overheardRequest = OverheardRequestContext.empty();
 
     /** 本次会话是否已经派发过正式请求（防重复派发） */
     private boolean dispatched;
@@ -377,27 +382,47 @@ public final class HistoryContextSession {
         // 同步性判定：indexFor 的回调可能在缓存命中/构建失败时内联执行（此时透传同步派发结果），
         // 也可能在索引重建后异步执行（此时按「已受理」收束）。收束规则：一旦发出规划请求，
         // 本次触发即异步受理；未进入规划请求的路径全部同步透传
-        HistoryRetrievalCache.indexFor(maid, fullHistory, overheard.archivedLibrary(), result -> {
-            // 索引可能是在文本执行器线程算完再回主线程的；本回调统一在主线程执行
-            if (!allowed()) {
-                // 无许可（含总开关已关闭）：经取消收束并摘除准备登记，迟到的索引结果不再导出发言
-                syncOutcome = StartOutcome.FAILED;
-                cancel();
-                return;
-            }
-            boolean historyNeeded = result.hasSearchableHistory();
-            if (!historyNeeded && !personaNeeded) {
-                // 没有可检索历史、也不需要人设召回：直接正式生成，不发送规划请求。
-                // 回报「已完成、结果为空」——同链后续轮次不再重复尝试。
-                // 「不需要人设召回」有两种来源：链上没有有效缓存，或是缓存仍然有效（此前某轮
-                // 已完成该配置的召回）——后者必须把缓存片段带上，换成空列表等于把已命中的
-                // 背景／爱好资料从本轮请求里抹掉
-                reportHistoryRecall(List.of());
-                dispatchAssembled(List.of(), cachedPersonaFragments(), false);
-                return;
-            }
-            startPlanning(historyNeeded, result);
-        });
+        HistoryRetrievalCache.indexFor(maid, fullHistory, overheard.archivedLibrary(),
+                result -> onRetrievalIndex(result, personaNeeded));
+    }
+
+    /** 联合索引完成：偷听会话若已关闭，先换成不含档案的普通历史索引再做规划判定 */
+    private void onRetrievalIndex(HistoryRetrievalCache.Result result, boolean personaNeeded) {
+        // 索引可能是在文本执行器线程算完再回主线程的；本回调统一在主线程执行
+        if (!allowed()) {
+            // 无许可（含总开关已关闭）：经取消收束并摘除准备登记，迟到的索引结果不再导出发言
+            syncOutcome = StartOutcome.FAILED;
+            cancel();
+            return;
+        }
+        if (!overheard.isUsable() && !result.overheard().isEmpty()) {
+            HistoryRetrievalCache.indexFor(maid, fullHistory, plain -> {
+                if (!allowed()) {
+                    syncOutcome = StartOutcome.FAILED;
+                    cancel();
+                    return;
+                }
+                finishRetrievalIndex(plain, personaNeeded);
+            });
+            return;
+        }
+        finishRetrievalIndex(result, personaNeeded);
+    }
+
+    /** 以当前实际可用的索引结果决定是否规划；仅偷听档案不触发额外规划 */
+    private void finishRetrievalIndex(HistoryRetrievalCache.Result result, boolean personaNeeded) {
+        boolean historyNeeded = result.hasSearchableHistory();
+        if (!historyNeeded && !personaNeeded) {
+            // 没有可检索历史、也不需要人设召回：直接正式生成，不发送规划请求。
+            // 回报「已完成、结果为空」——同链后续轮次不再重复尝试。
+            // 「不需要人设召回」有两种来源：链上没有有效缓存，或是缓存仍然有效（此前某轮
+            // 已完成该配置的召回）——后者必须把缓存片段带上，换成空列表等于把已命中的
+            // 背景／爱好资料从本轮请求里抹掉
+            reportHistoryRecall(List.of());
+            dispatchAssembled(List.of(), cachedPersonaFragments(), false);
+            return;
+        }
+        startPlanning(historyNeeded, result);
     }
 
     /**
@@ -432,14 +457,20 @@ public final class HistoryContextSession {
      * @param errorText      简短具体的错误说明（纠正时非 null）
      */
     private List<LLMMessage> planningMessages(String previousOutput, String errorText) {
+        // 仅当上一次规划确实组装过偷听资料、且本次已不可用时省略旧输出；
+        // 一直关闭或纯普通历史／人设的格式纠正保持原有错误回显。
+        String safePreviousOutput = previousPlanningHadOverheard && !overheard.isUsable()
+                ? null : previousOutput;
+        String plannedOverheard = overheardPlanningMaterial();
         List<LLMMessage> messages = new ArrayList<>(2);
         messages.add(LLMMessage.systemChat(maid, SelfTalkPrompts.KEYWORD_PLAN_SYSTEM));
         messages.add(LLMMessage.userChat(maid,
                 SelfTalkPrompts.buildKeywordPlanInput(language, systemPrefix, planningRecentDialogue(),
                         latestSelfTalkMessage(), windowMessages, environment, triggerText,
                         planningPersonaEnabled ? personaConfig.draft() : null,
-                        planningHistoryEnabled, planningPersonaEnabled, overheardPlanningMaterial(),
-                        previousOutput, errorText)));
+                        planningHistoryEnabled, planningPersonaEnabled, plannedOverheard,
+                        safePreviousOutput, errorText)));
+        previousPlanningHadOverheard = plannedOverheard != null && !plannedOverheard.isBlank();
         return messages;
     }
 
@@ -455,6 +486,12 @@ public final class HistoryContextSession {
         if (!allowed()) {
             // 规划迟到且已无许可（插话中断、请求作废、总开关关闭）：整体收束并摘除准备登记
             cancel();
+            return;
+        }
+        // 排名前换成纯普通历史索引，不能只从已选出的联合 Top3 里事后过滤
+        if (historyEnabled && result != null && !overheard.isUsable() && !result.overheard().isEmpty()) {
+            HistoryRetrievalCache.indexFor(maid, fullHistory,
+                    plain -> onPlanned(plan, historyEnabled, personaEnabled, plain));
             return;
         }
         List<LLMMessage> recalledBlocks = List.of();
@@ -604,7 +641,7 @@ public final class HistoryContextSession {
         messages.addAll(windowMessages);
         String prompt = basePrompt + SelfTalkContexts.latestSelfTalkNote(language, !selfTalkMessages.isEmpty())
                 + SelfTalkContexts.recalledHistoryNote(language, false);
-        messages.add(LLMMessage.userChat(maid, renderFinalUserMessage(prompt, personaBlock, overheardBlock)));
+        addFinalUserMessage(messages, prompt, personaBlock, overheardBlock);
         int historyCount = systemPrefix.size() + history.size();
         SelfTalkContexts.wrapSegments(maid, messages, historyCount, windowMessages.size(), sourceIndex);
         return deliver(messages);
@@ -638,9 +675,23 @@ public final class HistoryContextSession {
                 + SelfTalkContexts.latestSelfTalkNote(language, latestSelfTalk != null)
                 + SelfTalkContexts.recalledHistoryNote(language,
                 recallNote && recalledBlocks != null && !recalledBlocks.isEmpty());
-        messages.add(LLMMessage.userChat(maid, renderFinalUserMessage(prompt, personaBlock, overheardBlock)));
+        addFinalUserMessage(messages, prompt, personaBlock, overheardBlock);
         SelfTalkContexts.wrapSegments(maid, messages, historyCount, windowMessages.size(), sourceIndex);
         return deliver(messages);
+    }
+
+    /**
+     * 同时生成实际注入消息与无偷听版本；只有实际存在偷听块时才登记替换关系。
+     */
+    private void addFinalUserMessage(List<LLMMessage> messages, String prompt,
+                                     String personaBlock, String overheardBlock) {
+        LLMMessage original = LLMMessage.userChat(maid,
+                renderFinalUserMessage(prompt, personaBlock, overheardBlock));
+        messages.add(original);
+        overheardRequest = overheardBlock == null || overheardBlock.isBlank()
+                ? OverheardRequestContext.empty()
+                : OverheardRequestContext.withCleanText(original,
+                renderFinalUserMessage(prompt, personaBlock, ""));
     }
 
     /** 渲染本轮最终 user message：默认按环境快照渲染；注入了自定义渲染器（如欢迎语）时走调用方口径 */
@@ -722,7 +773,7 @@ public final class HistoryContextSession {
         // 进入正式派发即不再是「待生成准备」：此后关闭总开关不能经本会话取消当前正式回答
         releasePreparation();
         boolean overheardEvent = overheard.hasEvent();
-        if (dispatcher.dispatch(new PreparedRequest(List.copyOf(messages), mode, overheardEvent))) {
+        if (dispatcher.dispatch(new PreparedRequest(List.copyOf(messages), mode, overheardEvent, overheardRequest))) {
             // 只有同步派发成功才提交实际带入的编号；ACCEPTED_ASYNC 不是提交条件
             overheard.commit();
             reportOverheardRound(overheard.renderedRecentRound());
