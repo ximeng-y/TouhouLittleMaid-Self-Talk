@@ -190,6 +190,10 @@ public final class MaidInterChatService {
                 peerText,
                 broadcastRange, isResponder, chainRound, toolEnabled, chain, request,
                 SelfTalkRequestToken.capture(maid.getId()));
+        CallbackMessagesHost host = CallbackMessagesHost.of(callback);
+        if (host != null) {
+            host.maid_self_talk$setOverheardRequest(prepared.overheardRequest());
+        }
         // 构造器已创建等待气泡：先登记资源，再调用可能同步失败的外部客户端。
         request.attachFormalCallback(callback);
         try {

@@ -37,6 +37,8 @@ public final class OverheardRecallSession {
     private final List<List<Long>> renderedRecentGroups = new ArrayList<>();
     /** 渲染时真正输出的窗口间隔标志（两个近期窗口都渲染出来才为 true） */
     private boolean renderedTimeGap;
+    /** 会话中途发现开关关闭后永久失效，重新开启也不会复活本次已放弃的资料 */
+    private boolean disabled;
 
     /**
      * 一次派发实际带入的近期窗口资料：按窗口分组的编号与窗口间是否需要间隔提示。
@@ -81,6 +83,9 @@ public final class OverheardRecallSession {
      * @param mode      本次会话冻结的历史模式
      */
     public static OverheardRecallSession prepare(EntityMaid maid, boolean recentHit, HistoryContextMode mode) {
+        if (!Config.OVERHEARD_ENABLED.get()) {
+            return inactive(maid, mode);
+        }
         OverheardChatStore store = storeOf(maid);
         if (store == null) {
             return new OverheardRecallSession(maid, null, mode, false, Set.of(), null, List.of());
@@ -106,6 +111,9 @@ public final class OverheardRecallSession {
      * 窗口分组原样保留，首轮出现在两个不相连窗口之间的间隔提示不会在续轮消失。
      */
     public static OverheardRecallSession reuse(EntityMaid maid, HistoryContextMode mode, Round round) {
+        if (!Config.OVERHEARD_ENABLED.get()) {
+            return inactive(maid, mode);
+        }
         OverheardChatStore store = storeOf(maid);
         if (store == null || round == null || round.isEmpty()) {
             return inactive(maid, mode);
@@ -145,7 +153,7 @@ public final class OverheardRecallSession {
 
     /** 旧资料候选池（仅 RETRIEVAL 模式非空） */
     public List<OverheardChatStore.Group> archivedLibrary() {
-        return archivedLibrary;
+        return active() ? archivedLibrary : List.of();
     }
 
     /**
@@ -154,7 +162,7 @@ public final class OverheardRecallSession {
      * 传入分组不属于该女仆当前档案时整批忽略，结果为空即本次无旧资料可带。
      */
     public void recallArchived(List<List<Long>> selectedGroups) {
-        if (store == null || selectedGroups == null || selectedGroups.isEmpty()) {
+        if (!active() || selectedGroups == null || selectedGroups.isEmpty()) {
             return;
         }
         archived = store.prepareArchivedRecall(maid.getUUID(), selectedGroups);
@@ -162,7 +170,7 @@ public final class OverheardRecallSession {
 
     /** 与检索候选池同源的档案分组选择结果（供结果回报与链内复用） */
     public Set<Long> injectedIds() {
-        return Set.copyOf(injected);
+        return active() ? Set.copyOf(injected) : Set.of();
     }
 
     /**
@@ -171,7 +179,7 @@ public final class OverheardRecallSession {
      * 近期选择完全没有增量时不额外注入；旧资料按模式读取。
      */
     public String block() {
-        if (store == null) {
+        if (!active()) {
             return "";
         }
         List<OverheardChatStore.RecalledGroup> groups = new ArrayList<>();
@@ -256,7 +264,7 @@ public final class OverheardRecallSession {
 
     /** 本次实际渲染进请求的近期窗口资料（首次派发时供同链后续轮次复用） */
     public Round renderedRecentRound() {
-        return new Round(renderedRecentGroups, renderedTimeGap);
+        return active() ? new Round(renderedRecentGroups, renderedTimeGap) : Round.empty();
     }
 
     /**
@@ -264,6 +272,9 @@ public final class OverheardRecallSession {
      * 只看编号集合，不扫描 XML、摘要或旧历史。
      */
     public boolean hasEvent() {
+        if (!active()) {
+            return false;
+        }
         for (Long id : injected) {
             if (!effectiveAtPrepare.contains(id)) {
                 return true;
@@ -278,7 +289,7 @@ public final class OverheardRecallSession {
      * 自动携带的有效原文与链内复用不重新激活已摘要退出的编号。
      */
     public void commit() {
-        if (store == null) {
+        if (!active()) {
             return;
         }
         if (recent != null && recent.hasDelta()) {
@@ -304,5 +315,32 @@ public final class OverheardRecallSession {
         if (archived != null) {
             store.closeSnapshot(archived);
         }
+    }
+
+    /**
+     * 当前会话是否仍可使用偷听资料。
+     * <p>
+     * 配置可能在异步索引或规划期间被关闭；一旦观察到关闭就固定失效并释放短命快照，
+     * 后续即使重新开启也不把本次已放弃的数据带回。正常历史与人设流程不因此取消。
+     */
+    public boolean isUsable() {
+        return active();
+    }
+
+    /** 会话可用性判定与失效清理的唯一入口 */
+    private boolean active() {
+        if (!Config.OVERHEARD_ENABLED.get()) {
+            disabled = true;
+        }
+        if (!disabled && store != null) {
+            return true;
+        }
+        injected.clear();
+        renderedRecentGroups.clear();
+        renderedTimeGap = false;
+        close();
+        archived = null;
+        reusedRound = null;
+        return false;
     }
 }

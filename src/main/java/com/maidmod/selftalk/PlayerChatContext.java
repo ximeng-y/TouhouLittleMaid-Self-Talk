@@ -58,11 +58,18 @@ public final class PlayerChatContext<T> extends ArrayList<T> {
         String sanitizedRaw = SegmentTags.stripTagsFromPlayerInput(raw);
         // 排列固定：原 context 前缀 → 人设块 → 偷听背景块 → OWNER 开标签 → 声明与玩家原话 → OWNER 闭标签。
         // 偷听块始终位于 OWNER 标签之外，不属于本次主人发言
-        String content = contextPrefix + source.personaBlock() + source.overheardBlock() + SegmentTags.OWNER_OPEN
+        String cleanContent = contextPrefix + source.personaBlock() + SegmentTags.OWNER_OPEN
                 + declaration + StringUtils.LF + sanitizedRaw + SegmentTags.OWNER_CLOSE;
+        String content = source.overheardBlock().isBlank()
+                ? cleanContent
+                : contextPrefix + source.personaBlock() + source.overheardBlock()
+                + SegmentTags.OWNER_OPEN + declaration + StringUtils.LF + sanitizedRaw
+                + SegmentTags.OWNER_CLOSE;
         // LLMMessage 为不可变 record；只换正文，角色、时间与工具元数据全部沿用实际对象。
-        return new LLMMessage(original.role(), content, original.gameTime(),
+        LLMMessage decorated = new LLMMessage(original.role(), content, original.gameTime(),
                 original.toolCalls(), original.toolCallId());
+        source.setOverheardRequest(OverheardRequestContext.withCleanText(decorated, cleanContent));
+        return decorated;
     }
 
     /** 每次输入独立持有；人设规划的消息副本不使用此载体。全部字段由服务端主线程访问。 */
@@ -71,6 +78,8 @@ public final class PlayerChatContext<T> extends ArrayList<T> {
         private String personaBlock = "";
         /** 有效偷听背景块（默认空串）：只在正常玩家聊天增强时按实际女仆读取一次 */
         private String overheardBlock = "";
+        /** 本次实际 USER 消息与无偷听替代版本；在消息入列时生成，供 Tool 续发使用 */
+        private OverheardRequestContext overheardRequest = OverheardRequestContext.empty();
 
         public PlayerChatRequest request() {
             return request;
@@ -94,6 +103,15 @@ public final class PlayerChatContext<T> extends ArrayList<T> {
 
         public void setOverheardBlock(String overheardBlock) {
             this.overheardBlock = overheardBlock == null ? "" : overheardBlock;
+        }
+
+        public OverheardRequestContext overheardRequest() {
+            return overheardRequest;
+        }
+
+        private void setOverheardRequest(OverheardRequestContext overheardRequest) {
+            this.overheardRequest = overheardRequest == null
+                    ? OverheardRequestContext.empty() : overheardRequest;
         }
     }
 }

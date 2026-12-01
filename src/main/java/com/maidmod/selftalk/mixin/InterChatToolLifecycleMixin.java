@@ -3,13 +3,19 @@ package com.maidmod.selftalk.mixin;
 import com.github.tartaricacid.touhoulittlemaid.ai.manager.entity.LLMCallback;
 import com.github.tartaricacid.touhoulittlemaid.ai.manager.entity.MaidAIChatManager;
 import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMClient;
+import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMMessage;
 import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.openai.response.ToolCall;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.maidmod.selftalk.CallbackMessagesHost;
+import com.maidmod.selftalk.Config;
 import com.maidmod.selftalk.InterChatCallback;
+import com.maidmod.selftalk.OverheardRequestContext;
 import com.maidmod.selftalk.SelfTalkCallback;
 import com.maidmod.selftalk.SelfTalkWaitingBubbles;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.gen.Accessor;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -66,7 +72,25 @@ import java.util.concurrent.CompletableFuture;
  * （{@code com.maidmod.selftalk.TlmMixinTargetTest} 已在 CI 校验）。
  */
 @Mixin(LLMCallback.class)
-public abstract class InterChatToolLifecycleMixin {
+public abstract class InterChatToolLifecycleMixin implements CallbackMessagesHost {
+
+    /** 临时替换本次续发请求的消息列表；未命中时不触碰回调字段 */
+    @Accessor(value = "messages", remap = false)
+    @Override
+    public abstract void maid_self_talk$setMessages(List<LLMMessage> messages);
+
+    @Unique
+    private OverheardRequestContext maid_self_talk$requestContext = OverheardRequestContext.empty();
+
+    @Override
+    public OverheardRequestContext maid_self_talk$overheardRequest() {
+        return maid_self_talk$requestContext;
+    }
+
+    @Override
+    public void maid_self_talk$setOverheardRequest(OverheardRequestContext request) {
+        maid_self_talk$requestContext = request == null ? OverheardRequestContext.empty() : request;
+    }
 
     /**
      * 单个工具执行入口：请求作废后不再真正执行工具（也就不会刷新气泡、不会产生后续异步链）。
@@ -105,6 +129,44 @@ public abstract class InterChatToolLifecycleMixin {
     private void maid_self_talk$blockToolChainDispatch(CallbackInfo ci) {
         if (maid_self_talk$isStopped()) {
             ci.cancel();
+        }
+    }
+
+    /**
+     * Tool 续发发送前复核偷听开关，并按实际 {@code client.chat} 调用点覆盖 sideCallbacks 与 nextCallback。
+     * <p>
+     * 关闭时只在同步建请求期间按对象身份换掉首次实际注入的那一条 USER 消息；调用返回后恢复原列表。
+     * 不扫描 ASSISTANT／TOOL 正文、不清整条 prompt、不改 OWNER／工具历史／TTS，也不影响正常续发。
+     */
+    @WrapOperation(method = "lambda$onFunctionCall$2", remap = false,
+            at = {
+                    @At(value = "INVOKE", remap = false, ordinal = 0,
+                            target = "Lcom/github/tartaricacid/touhoulittlemaid/ai/service/llm/LLMClient;chat(Lcom/github/tartaricacid/touhoulittlemaid/ai/manager/entity/LLMCallback;)V"),
+                    @At(value = "INVOKE", remap = false, ordinal = 1,
+                            target = "Lcom/github/tartaricacid/touhoulittlemaid/ai/service/llm/LLMClient;chat(Lcom/github/tartaricacid/touhoulittlemaid/ai/manager/entity/LLMCallback;)V")
+            }, require = 2, expect = 2)
+    private void maid_self_talk$stripOverheardFromToolContinuation(
+            LLMClient client, LLMCallback callback, Operation<Void> original) {
+        if (Config.OVERHEARD_ENABLED.get()) {
+            original.call(client, callback);
+            return;
+        }
+        List<LLMMessage> messages = callback.getMessages();
+        CallbackMessagesHost host = CallbackMessagesHost.of(callback);
+        if (host == null) {
+            original.call(client, callback);
+            return;
+        }
+        List<LLMMessage> sanitized = host.maid_self_talk$overheardRequest().replaceIn(messages);
+        if (sanitized == messages) {
+            original.call(client, callback);
+            return;
+        }
+        host.maid_self_talk$setMessages(sanitized);
+        try {
+            original.call(client, callback);
+        } finally {
+            host.maid_self_talk$setMessages(messages);
         }
     }
 

@@ -11,6 +11,7 @@ import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.Role;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.maidmod.selftalk.AutonomousChatHistoryMigration;
+import com.maidmod.selftalk.CallbackMessagesHost;
 import com.maidmod.selftalk.ContextLanguage;
 import com.maidmod.selftalk.InterChatChain;
 import com.maidmod.selftalk.InterChatRequest;
@@ -271,6 +272,10 @@ public abstract class MaidAIChatManagerMixin {
         EntityMaid maid = ((MaidAIChatManager) (Object) this).getMaid();
         PlayerChatRequest request = new PlayerChatRequest(SelfTalkState.get(maid.getId()).playerChats);
         source.prepare(request);
+        CallbackMessagesHost host = CallbackMessagesHost.of(callback);
+        if (host != null) {
+            host.maid_self_talk$setOverheardRequest(source.overheardRequest());
+        }
         ((PlayerChatRequestHost) callback).maid_self_talk$setPlayerChatRequest(request);
         return callback;
     }

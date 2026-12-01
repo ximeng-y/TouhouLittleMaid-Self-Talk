@@ -7,6 +7,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.saveddata.SavedData;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,8 @@ public final class OverheardChatSavedData extends SavedData {
     private final OverheardChatStore store = new OverheardChatStore();
     /** 上次与存档对齐的持久状态快照：用于判断是否有变更需要置脏 */
     private OverheardChatStore.State lastSaved;
+    /** 本次运行实际取出的实例；停服只关闭这些实例，不通过 DataStorage 再触发读盘 */
+    private static final Map<MinecraftServer, OverheardChatSavedData> LOADED = new IdentityHashMap<>();
 
     private OverheardChatSavedData() {
     }
@@ -56,14 +59,27 @@ public final class OverheardChatSavedData extends SavedData {
         if (server == null) {
             return null;
         }
-        return server.overworld().getDataStorage().computeIfAbsent(
+        OverheardChatSavedData data = server.overworld().getDataStorage().computeIfAbsent(
                 OverheardChatSavedData::load, OverheardChatSavedData::new, NAME);
+        LOADED.put(server, data);
+        return data;
     }
 
     /** 本世界唯一的偷听 store；取不到世界时返回 null */
     public static OverheardChatStore storeOf(MinecraftServer server) {
         OverheardChatSavedData data = get(server);
         return data == null ? null : data.store;
+    }
+
+    /** 停服只关闭本次运行已取出的实例；没有加载记录时不访问 DataStorage 或 .dat */
+    public static void closeLoadedRuntime(MinecraftServer server) {
+        if (server == null) {
+            return;
+        }
+        OverheardChatSavedData data = LOADED.remove(server);
+        if (data != null) {
+            data.store.closeRuntime();
+        }
     }
 
     /** 包内可见供自检：直接从 NBT 构造实例 */
