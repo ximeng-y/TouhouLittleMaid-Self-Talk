@@ -290,7 +290,7 @@ public final class Config {
                 档案灌满且单条正文很长时可能超限，表现为该女仆的聊天界面无法打开；
                 建议不超过 2000 左右，配得越大越容易触发。
                 调小后重新读档按最旧淘汰超出部分，被淘汰的展示记录不可恢复。
-                只允许在此配置文件修改，游戏内设置界面不提供该项。""")
+                管理员可在游戏内「服务器设置 → 发言频率与记录」修改，也可直接编辑本配置文件。""")
                 .defineInRange("maxStoredMessages", 1000, 1, 100000);
         builder.pop();
 
@@ -302,13 +302,13 @@ public final class Config {
                 .defineInRange("minMatchingContexts", 4, 1, 64);
         PREBUILT_HIT_CHANCE_PERCENT = builder.comment("""
                 旧兼容保留项，已不生效：旧版这里是预制复用的命中概率。
-                该值现由世界设置承载（预制复用设置浮层 → 服务器设置），按主人个人参数解析；
+                该值现由世界设置承载（服务器设置 → 预制回复 → 当前世界的设置），按主人个人参数解析；
                 保留该键只为避免配置框架把已有键当作未知项移除，运行时不再读取，
                 也不用于新存档初始化或迁移。""")
                 .defineInRange("hitChancePercent", 60, 0, 100);
         PREBUILT_MIN_ELIGIBLE_ENTRIES = builder.comment("""
                 旧兼容保留项，已不生效：旧版这里是预制复用的候选条数下限 m。
-                该值现由世界设置承载（预制复用设置浮层 → 服务器设置），按主人个人参数解析；
+                该值现由世界设置承载（服务器设置 → 预制回复 → 当前世界的设置），按主人个人参数解析；
                 保留该键只为避免配置框架把已有键当作未知项移除，运行时不再读取，
                 也不用于新存档初始化或迁移。""")
                 .defineInRange("minEligibleEntries", 8, 1, 100000);
@@ -329,7 +329,7 @@ public final class Config {
                 预置名称跟随发起查询的女仆的聊天语言，取不到该语言的翻译时用英文。
                 是否注册此项在启动时读取一次，修改后需重启服务端；
                 女仆名称等数据每次查询时实时读取，改名后下一次查询即为新名称，UUID 不变。
-                专用服务器需修改服务端配置。默认开启。""")
+                可在「服务器设置 → 环境感知」或服务端配置中修改。默认开启。""")
                 .define("enabled", true);
         MAID_IDENTITY_TOOL_ENABLED = builder.comment("""
                 注册「查询附近女仆」Tool（query_nearby_maids），供模型自行决定是否调用：
@@ -349,7 +349,7 @@ public final class Config {
                 注册「暂停主动发言」与「恢复主动发言」两个 Tool，让女仆可以自行暂停一段时间的
                 自言自语、登录欢迎语与互聊发起，并提前恢复。主动发言暂停期间仍可正常回应主人的聊天；
                 互聊回应默认仍可打断暂停，可在调用暂停工具时选择不允许。
-                是否注册在启动时读取一次，修改后需重启服务端；专用服务器请修改服务端配置。
+                是否注册在启动时读取一次，修改后需重启服务端；可在「服务器设置 → 通用设置」或服务端配置中修改。
                 默认开启。""")
                 .define("toolEnabled", true);
         builder.pop();
@@ -364,7 +364,7 @@ public final class Config {
                 .define("enabled", true);
         OVERHEARD_HEARING_RADIUS = builder.comment("""
                 附近玩家聊天偷听：采集半径（格）。以发送玩家所在位置为中心按球形距离筛选女仆，
-                只采集该玩家所在维度内的存活女仆。属于管理员配置，玩家设置界面不提供该项。""")
+                只采集该玩家所在维度内的存活女仆。属于管理员配置，玩家设置界面不提供该项，管理员可在「服务器设置 → 偷听玩家聊天」调整。""")
                 .defineInRange("hearingRadius", 32.0, 1.0, 512.0);
         OVERHEARD_ACQUIRE_PROBABILITY = builder.comment("""
                 每只符合条件的存活女仆独立保存该条聊天为近期锚点的概率（0~1）。
