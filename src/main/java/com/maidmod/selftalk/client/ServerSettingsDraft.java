@@ -248,12 +248,22 @@ final class ServerSettingsDraft {
         return parsed != null && valuesEqual(setting, parsed, baseValue);
     }
 
-    private boolean valuesEqual(ServerSetting setting, Object left, Object right) {
+    /**
+     * 按页面显示口径比较两个值：显示结果相同的浮点写法视为未改动，
+     * 避免百分比正反换算的尾差把未编辑字段算作变更；类型与字符串仍严格比较。
+     */
+    static boolean valuesEqual(ServerSetting setting, Object left, Object right) {
         if (left == null || right == null) {
             return false;
         }
         if (setting.type() == ServerSetting.Type.DOUBLE) {
-            return Double.compare(((Number) left).doubleValue(), ((Number) right).doubleValue()) == 0;
+            double leftValue = ((Number) left).doubleValue();
+            double rightValue = ((Number) right).doubleValue();
+            if (Double.compare(leftValue, rightValue) == 0) {
+                return true;
+            }
+            return formatDecimal(displayNumber(setting, leftValue))
+                    .equals(formatDecimal(displayNumber(setting, rightValue)));
         }
         return left.equals(right);
     }

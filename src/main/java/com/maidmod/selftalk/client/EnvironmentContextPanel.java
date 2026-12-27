@@ -98,6 +98,11 @@ public final class EnvironmentContextPanel {
     private int footerTop;
     private int footerHeight;
     private List<String> footerLines = List.of();
+    /** 矮屏时固定头部/底部放不下列表，改为整页滚动并为列表保留完整高度 */
+    private boolean stackedScroll;
+    private int panelScroll;
+    private int panelMaxScroll;
+    private int panelContentHeight;
 
     // ===== 交互 =====
     private String focusedKey;
@@ -124,6 +129,7 @@ public final class EnvironmentContextPanel {
             query = text;
             applyFilter();
             scrollOffset = 0;
+            panelScroll = 0;
         });
         applyFilter();
     }
@@ -150,6 +156,7 @@ public final class EnvironmentContextPanel {
         this.confirmedHistoryMode = HistoryContextMode.FULL;
         this.historyChangePending = false;
         this.scrollOffset = 0;
+        this.panelScroll = 0;
         this.draggingThumb = false;
         this.focusedKey = null;
         this.searchBox.setFocused(false);
@@ -181,11 +188,13 @@ public final class EnvironmentContextPanel {
         suppressSearchEdit = false;
         applyFilter();
         scrollOffset = 0;
+        panelScroll = 0;
     }
 
     /** 重新进入上下文页（保留会话）：回到顶部并清除焦点，不改变选项与待确认状态 */
     void resetViewForReentry() {
         this.scrollOffset = 0;
+        this.panelScroll = 0;
         this.draggingThumb = false;
         clearFocus();
     }
@@ -413,18 +422,43 @@ public final class EnvironmentContextPanel {
         String footerText = footerText();
         footerLines = SetupUi.wrapText(font, footerText, rowW);
         footerHeight = footerLines.size() * font.lineHeight + 6;
-        this.footerTop = viewY + viewH - footerHeight;
-        this.listTop = viewY + headerH + 2;
-        this.listBottom = footerTop - 4;
-        this.viewportHeight = Math.max(0, listBottom - listTop);
         this.contentHeight = filteredOptions.size() * ROW_HEIGHT;
-        this.maxScroll = Math.max(0, contentHeight - viewportHeight);
-        this.scrollOffset = clampScroll(scrollOffset);
+        // 固定头部、底栏后至少保留两行完整条目，否则改为整页滚动
+        int normalListHeight = viewH - (headerH + 2) - (footerHeight + 4);
+        this.stackedScroll = normalListHeight < ROW_HEIGHT * 2;
+        if (stackedScroll) {
+            int listHeight = Math.max(contentHeight, ROW_HEIGHT);
+            this.viewportHeight = listHeight;
+            this.maxScroll = 0;
+            this.scrollOffset = 0;
+            int docListTop = headerH + 2;
+            this.panelContentHeight = docListTop + listHeight + 3 + footerHeight;
+            this.panelMaxScroll = Math.max(0, panelContentHeight - viewH);
+            this.panelScroll = Math.max(0, Math.min(panelMaxScroll, panelScroll));
+            this.listTop = viewY + docListTop - panelScroll;
+            this.listBottom = listTop + listHeight;
+            this.footerTop = listBottom + 3;
+        } else {
+            this.stackedScroll = false;
+            this.panelScroll = 0;
+            this.panelMaxScroll = 0;
+            this.panelContentHeight = 0;
+            this.footerTop = viewY + viewH - footerHeight;
+            this.listTop = viewY + headerH + 2;
+            this.listBottom = footerTop - 4;
+            this.viewportHeight = Math.max(0, listBottom - listTop);
+            this.maxScroll = Math.max(0, contentHeight - viewportHeight);
+            this.scrollOffset = clampScroll(scrollOffset);
+        }
 
         searchBox.setX(rowX + 3);
-        searchBox.setY(viewY + HEADER_ROW_HEIGHT * 2 + 3);
+        searchBox.setY(searchBoxY() + 3);
         searchBox.setWidth(Math.max(20, rowW - 6));
         searchBox.setVisible(true);
+    }
+
+    private int clampPanelScroll(int value) {
+        return Math.max(0, Math.min(panelMaxScroll, value));
     }
 
     private String footerText() {
@@ -452,6 +486,12 @@ public final class EnvironmentContextPanel {
     }
 
     private int thumbHeight() {
+        if (stackedScroll) {
+            if (panelMaxScroll <= 0 || panelContentHeight <= 0) {
+                return viewH;
+            }
+            return Math.min(viewH, Math.max(MIN_THUMB_HEIGHT, viewH * viewH / panelContentHeight));
+        }
         if (maxScroll <= 0 || contentHeight <= 0) {
             return viewportHeight;
         }
@@ -459,6 +499,13 @@ public final class EnvironmentContextPanel {
     }
 
     private int thumbY() {
+        if (stackedScroll) {
+            int range = viewH - thumbHeight();
+            if (panelMaxScroll <= 0 || range <= 0) {
+                return viewY;
+            }
+            return viewY + panelScroll * range / panelMaxScroll;
+        }
         int range = viewportHeight - thumbHeight();
         if (maxScroll <= 0 || range <= 0) {
             return listTop;
@@ -466,12 +513,20 @@ public final class EnvironmentContextPanel {
         return listTop + scrollOffset * range / maxScroll;
     }
 
+    private int trackTop() {
+        return stackedScroll ? viewY : listTop;
+    }
+
+    private int trackBottom() {
+        return stackedScroll ? viewY + viewH : listBottom;
+    }
+
     private int naturalY() {
-        return viewY;
+        return viewY - panelScroll;
     }
 
     private int historyY() {
-        return viewY + HEADER_ROW_HEIGHT;
+        return viewY + HEADER_ROW_HEIGHT - panelScroll;
     }
 
     private int nameWidth() {
@@ -565,10 +620,34 @@ public final class EnvironmentContextPanel {
                     break;
                 }
             }
+            return;
+        }
+        if (scrollIntoView && stackedScroll && key != null) {
+            if ("env.natural".equals(key)) {
+                scrollDocRangeIntoView(0, HEADER_ROW_HEIGHT);
+            } else if ("env.history".equals(key)) {
+                scrollDocRangeIntoView(HEADER_ROW_HEIGHT, HEADER_ROW_HEIGHT * 2);
+            } else if ("env.search".equals(key)) {
+                scrollDocRangeIntoView(HEADER_ROW_HEIGHT * 2,
+                        HEADER_ROW_HEIGHT * 2 + SEARCH_ROW_HEIGHT);
+            }
         }
     }
 
     private void scrollIntoView(int index) {
+        if (stackedScroll) {
+            int headerH = HEADER_ROW_HEIGHT * 2 + SEARCH_ROW_HEIGHT;
+            int top = headerH + 2 + index * ROW_HEIGHT;
+            int bottom = top + ROW_HEIGHT;
+            if (top < panelScroll) {
+                panelScroll = top;
+            } else if (bottom > panelScroll + viewH) {
+                panelScroll = bottom - viewH;
+            }
+            panelScroll = clampPanelScroll(panelScroll);
+            layoutFromCurrent();
+            return;
+        }
         int top = index * ROW_HEIGHT;
         int bottom = top + ROW_HEIGHT;
         if (top < scrollOffset) {
@@ -577,6 +656,20 @@ public final class EnvironmentContextPanel {
             scrollOffset = bottom - viewportHeight;
         }
         scrollOffset = clampScroll(scrollOffset);
+    }
+
+    /** 整页滚动模式下把文档内的纵向范围滚入视野 */
+    private void scrollDocRangeIntoView(int top, int bottom) {
+        if (!stackedScroll) {
+            return;
+        }
+        if (top < panelScroll) {
+            panelScroll = top;
+        } else if (bottom > panelScroll + viewH) {
+            panelScroll = bottom - viewH;
+        }
+        panelScroll = clampPanelScroll(panelScroll);
+        layoutFromCurrent();
     }
 
     /** Esc 优先在搜索框聚焦且搜索词非空时清空并恢复列表；返回是否消费 */
@@ -627,6 +720,7 @@ public final class EnvironmentContextPanel {
             query = value;
             applyFilter();
             scrollOffset = 0;
+            panelScroll = 0;
         }
     }
 
@@ -671,6 +765,9 @@ public final class EnvironmentContextPanel {
             if (mouseY >= thumbTop && mouseY < thumbTop + thumbH) {
                 draggingThumb = true;
                 dragGrabOffset = (int) mouseY - thumbTop;
+            } else if (stackedScroll) {
+                panelScroll = clampPanelScroll(panelScroll + (mouseY < thumbTop ? -viewH : viewH));
+                layoutFromCurrent();
             } else {
                 scrollOffset = clampScroll(scrollOffset + (mouseY < thumbTop ? -viewportHeight : viewportHeight));
             }
@@ -715,7 +812,7 @@ public final class EnvironmentContextPanel {
     }
 
     private int searchBoxY() {
-        return viewY + HEADER_ROW_HEIGHT * 2;
+        return viewY + HEADER_ROW_HEIGHT * 2 - panelScroll;
     }
 
     private void layoutFromCurrent() {
@@ -739,10 +836,19 @@ public final class EnvironmentContextPanel {
             return false;
         }
         if (draggingThumb) {
-            int range = viewportHeight - thumbHeight();
-            if (range > 0 && maxScroll > 0) {
-                int thumbTop = (int) mouseY - dragGrabOffset - listTop;
-                scrollOffset = clampScroll(Math.round((float) thumbTop * maxScroll / range));
+            if (stackedScroll) {
+                int range = viewH - thumbHeight();
+                if (range > 0 && panelMaxScroll > 0) {
+                    int thumbTop = (int) mouseY - dragGrabOffset - viewY;
+                    panelScroll = clampPanelScroll(Math.round((float) thumbTop * panelMaxScroll / range));
+                    layoutFromCurrent();
+                }
+            } else {
+                int range = viewportHeight - thumbHeight();
+                if (range > 0 && maxScroll > 0) {
+                    int thumbTop = (int) mouseY - dragGrabOffset - listTop;
+                    scrollOffset = clampScroll(Math.round((float) thumbTop * maxScroll / range));
+                }
             }
             return true;
         }
@@ -758,11 +864,18 @@ public final class EnvironmentContextPanel {
             return false;
         }
         layoutFromCurrent();
-        if (maxScroll <= 0 || delta == 0.0D) {
+        if (delta == 0.0D) {
             return true;
         }
         int rows = (int) Math.signum(delta) * SCROLL_ROWS_PER_NOTCH;
-        scrollOffset = clampScroll(scrollOffset - rows * ROW_HEIGHT);
+        if (stackedScroll) {
+            if (panelMaxScroll > 0) {
+                panelScroll = clampPanelScroll(panelScroll - rows * ROW_HEIGHT);
+                layoutFromCurrent();
+            }
+        } else if (maxScroll > 0) {
+            scrollOffset = clampScroll(scrollOffset - rows * ROW_HEIGHT);
+        }
         return true;
     }
 
@@ -772,7 +885,7 @@ public final class EnvironmentContextPanel {
 
     private boolean inTrack(double mouseX, double mouseY) {
         return mouseX >= trackX && mouseX < trackX + TRACK_WIDTH
-                && mouseY >= listTop && mouseY < listBottom;
+                && mouseY >= trackTop() && mouseY < trackBottom();
     }
 
     private int rowIndexAt(double mouseX, double mouseY) {
@@ -845,9 +958,15 @@ public final class EnvironmentContextPanel {
         int effMouseX = hoverEnabled ? mouseX : -10000;
         int effMouseY = hoverEnabled ? mouseY : -10000;
 
+        if (stackedScroll) {
+            graphics.enableScissor(viewX, viewY, viewX + viewW, viewY + viewH);
+        }
         renderHeader(graphics, effMouseX, effMouseY);
         renderList(graphics, effMouseX, effMouseY, modal);
         renderFooter(graphics);
+        if (stackedScroll) {
+            graphics.disableScissor();
+        }
     }
 
     private void renderHeader(GuiGraphics graphics, int mouseX, int mouseY) {
@@ -913,13 +1032,18 @@ public final class EnvironmentContextPanel {
             graphics.drawString(font, empty, rowX + 2, listTop + 8, SetupUi.C_MUTED, true);
             return;
         }
-        graphics.enableScissor(rowX - 4, listTop, trackX - 4, listBottom);
+        if (!stackedScroll) {
+            graphics.enableScissor(rowX - 4, listTop, trackX - 4, listBottom);
+        }
         for (int i = 0; i < filteredOptions.size(); i++) {
             if (!rowVisible(i)) {
                 continue;
             }
             int y = rowScreenY(i);
             if (y + ROW_HEIGHT < listTop || y > listBottom) {
+                continue;
+            }
+            if (stackedScroll && (y + ROW_HEIGHT <= viewY || y >= viewY + viewH)) {
                 continue;
             }
             EnvironmentContextOption option = filteredOptions.get(i);
@@ -949,11 +1073,13 @@ public final class EnvironmentContextPanel {
             SetupUi.drawColoredButton(graphics, font, buttonX, y + 3, buttonW, BUTTON_HEIGHT,
                     label, color, hoveredBtn, focused, configurable);
         }
-        graphics.disableScissor();
+        if (!stackedScroll) {
+            graphics.disableScissor();
+        }
 
         // 滚动条
-        graphics.fill(trackX, listTop, trackX + TRACK_WIDTH, listBottom, 0xFF191921);
-        if (maxScroll > 0) {
+        graphics.fill(trackX, trackTop(), trackX + TRACK_WIDTH, trackBottom(), 0xFF191921);
+        if (stackedScroll ? panelMaxScroll > 0 : maxScroll > 0) {
             int h = thumbHeight();
             int ty = thumbY();
             graphics.fill(trackX + 1, ty, trackX + TRACK_WIDTH - 1, ty + h, 0xFF878699);
