@@ -105,6 +105,11 @@ public final class SelfTalkHandler {
             PersonaSplitService.onMaidRemoved(maid.getUUID());
             return;
         }
+        // 暂停计时：服务端存活女仆的早期纯内存递减，先于 pending／规划维护和业务早退
+        MaidSelfTalkPauseState pauseState = MaidSelfTalkPauseHost.of(maid);
+        if (pauseState != null) {
+            pauseState.tick();
+        }
 
         SelfTalkState.State state = SelfTalkState.get(maid.getId());
         // pending 超时兜底：回调永不返回（如 HTTP 请求挂死）时强制复位，防女仆自话/互聊/chat 永久卡死
@@ -193,7 +198,9 @@ public final class SelfTalkHandler {
         if (AutomaticDispatchRules.welcome(AUTOMATIC_RUNTIME, state.welcomedPlayers, ownerUuid, serverTick,
                 new AutomaticDispatchRules.WelcomeAttempt() {
                     @Override public boolean busy() { return busy; }
-                    @Override public boolean enabled() { return Config.WELCOME_ENABLED.get(); }
+                    @Override public boolean enabled() {
+                        return Config.WELCOME_ENABLED.get() && MaidSelfTalkPause.allowsProactive(maid);
+                    }
                     @Override public boolean ownerOnline() { return maid.getOwner() != null; }
                     @Override public int windowTicks() { return Config.WELCOME_WINDOW_TICKS.get(); }
                     @Override public boolean playerEnabled() {
@@ -218,6 +225,11 @@ public final class SelfTalkHandler {
             if (SelfTalkDispatcher.isBusy(maid, state)) {
                 return;
             }
+        }
+
+        // 暂停中的女仆不发起新的自话或互聊；上方出队已按请求类型放行合法回应
+        if (MaidSelfTalkPause.isPaused(maid)) {
+            return;
         }
 
         // 互聊触发：独立于自话的冷却，但发起者派发与自话共用全局闸门（5~8s）

@@ -58,12 +58,17 @@ public class SelfTalkMaidExtension implements ILittleMaid {
 
     @Override
     public void registerAITool(ToolRegister register) {
-        if (!Config.MAID_IDENTITY_TOOL_ENABLED.get()) {
-            return;
+        if (Config.MAID_IDENTITY_TOOL_ENABLED.get()) {
+            // 注册进 TLM 的全局工具表：与内置工具同一张表、同一次请求下发，模型自行决定是否调用
+            register.register(new NearbyMaidTool());
+            MaidSelfTalkMod.LOGGER.info("Nearby maid identity tool registered");
         }
-        // 注册进 TLM 的全局工具表：与内置工具同一张表、同一次请求下发，模型自行决定是否调用
-        register.register(new NearbyMaidTool());
-        MaidSelfTalkMod.LOGGER.info("Nearby maid identity tool registered");
+        if (Config.SELF_TALK_PAUSE_TOOL_ENABLED.get()) {
+            // 暂停与恢复工具始终成对注册，且不随暂停状态或总开关动态变化
+            register.register(new PauseSelfTalkTool());
+            register.register(new ResumeSelfTalkTool());
+            MaidSelfTalkMod.LOGGER.info("Self-talk pause tools registered");
+        }
     }
 
     /**

@@ -13,6 +13,19 @@ import java.util.List;
  */
 public interface CallbackMessagesHost {
 
+    /** 本次请求的来源，仅用于判断暂停期间是否追加末端状态提示 */
+    enum PauseHintSource {
+        NONE,
+        PLAYER_CHAT,
+        INTER_CHAT_RESPONDER
+    }
+
+    /** 本回调当前的暂停提示来源（默认 NONE） */
+    PauseHintSource maid_self_talk$pauseHintSource();
+
+    /** 设置本回调的暂停提示来源；null 视为 NONE */
+    void maid_self_talk$setPauseHintSource(PauseHintSource source);
+
     /** 临时替换续发请求的消息列表；调用方负责在同步发送结束后恢复原列表 */
     void maid_self_talk$setMessages(List<LLMMessage> messages);
 
