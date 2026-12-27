@@ -1030,51 +1030,55 @@ public final class EnvironmentContextPanel {
             String empty = Component.translatable(
                     "config.maid_self_talk.screen.player_settings.context.search.empty").getString();
             graphics.drawString(font, empty, rowX + 2, listTop + 8, SetupUi.C_MUTED, true);
-            return;
-        }
-        if (!stackedScroll) {
-            graphics.enableScissor(rowX - 4, listTop, trackX - 4, listBottom);
-        }
-        for (int i = 0; i < filteredOptions.size(); i++) {
-            if (!rowVisible(i)) {
-                continue;
+            // 矮屏整页滚动时下方仍有底栏，空结果也继续绘制整页滚动条
+            if (!stackedScroll) {
+                return;
             }
-            int y = rowScreenY(i);
-            if (y + ROW_HEIGHT < listTop || y > listBottom) {
-                continue;
+        } else {
+            if (!stackedScroll) {
+                graphics.enableScissor(rowX - 4, listTop, trackX - 4, listBottom);
             }
-            if (stackedScroll && (y + ROW_HEIGHT <= viewY || y >= viewY + viewH)) {
-                continue;
-            }
-            EnvironmentContextOption option = filteredOptions.get(i);
-            boolean configurable = rowConfigurable(option);
-            boolean hoveredRow = !modal && configurable && mouseX >= rowX && mouseX < rowX + rowW
-                    && mouseY >= y && mouseY < y + ROW_HEIGHT;
-            if (hoveredRow) {
-                graphics.fill(rowX, y, rowX + rowW, y + ROW_HEIGHT - 1, 0xFF393948);
-            } else {
-                graphics.fill(rowX, y + ROW_HEIGHT - 1, rowX + rowW, y + ROW_HEIGHT, 0xFF454555);
-            }
-            String name = Component.translatable(nameKey(option)).getString();
-            String drawn = SetupUi.ellipsize(font, name, nameWidth());
-            graphics.drawString(font, drawn, nameTextX(), y + (ROW_HEIGHT - font.lineHeight) / 2,
-                    configurable ? SetupUi.C_TEXT : 0xFFA2A1B2, true);
+            for (int i = 0; i < filteredOptions.size(); i++) {
+                if (!rowVisible(i)) {
+                    continue;
+                }
+                int y = rowScreenY(i);
+                if (y + ROW_HEIGHT < listTop || y > listBottom) {
+                    continue;
+                }
+                if (stackedScroll && (y + ROW_HEIGHT <= viewY || y >= viewY + viewH)) {
+                    continue;
+                }
+                EnvironmentContextOption option = filteredOptions.get(i);
+                boolean configurable = rowConfigurable(option);
+                boolean hoveredRow = !modal && configurable && mouseX >= rowX && mouseX < rowX + rowW
+                        && mouseY >= y && mouseY < y + ROW_HEIGHT;
+                if (hoveredRow) {
+                    graphics.fill(rowX, y, rowX + rowW, y + ROW_HEIGHT - 1, 0xFF393948);
+                } else {
+                    graphics.fill(rowX, y + ROW_HEIGHT - 1, rowX + rowW, y + ROW_HEIGHT, 0xFF454555);
+                }
+                String name = Component.translatable(nameKey(option)).getString();
+                String drawn = SetupUi.ellipsize(font, name, nameWidth());
+                graphics.drawString(font, drawn, nameTextX(), y + (ROW_HEIGHT - font.lineHeight) / 2,
+                        configurable ? SetupUi.C_TEXT : 0xFFA2A1B2, true);
 
-            EnvironmentContextMode mode = modes.getOrDefault(option.key(), option.defaultMode());
-            Component label = Component.translatable(modeKey(mode));
-            int color = switch (mode) {
-                case RANDOM -> SetupUi.C_HI;
-                case ALWAYS -> SetupUi.C_GREEN;
-                case NEVER -> SetupUi.C_RED;
-            };
-            boolean focused = rowKey(option).equals(focusedKey);
-            boolean hoveredBtn = !modal && mouseX >= buttonX && mouseX < buttonX + buttonW
-                    && mouseY >= y && mouseY < y + ROW_HEIGHT;
-            SetupUi.drawColoredButton(graphics, font, buttonX, y + 3, buttonW, BUTTON_HEIGHT,
-                    label, color, hoveredBtn, focused, configurable);
-        }
-        if (!stackedScroll) {
-            graphics.disableScissor();
+                EnvironmentContextMode mode = modes.getOrDefault(option.key(), option.defaultMode());
+                Component label = Component.translatable(modeKey(mode));
+                int color = switch (mode) {
+                    case RANDOM -> SetupUi.C_HI;
+                    case ALWAYS -> SetupUi.C_GREEN;
+                    case NEVER -> SetupUi.C_RED;
+                };
+                boolean focused = rowKey(option).equals(focusedKey);
+                boolean hoveredBtn = !modal && mouseX >= buttonX && mouseX < buttonX + buttonW
+                        && mouseY >= y && mouseY < y + ROW_HEIGHT;
+                SetupUi.drawColoredButton(graphics, font, buttonX, y + 3, buttonW, BUTTON_HEIGHT,
+                        label, color, hoveredBtn, focused, configurable);
+            }
+            if (!stackedScroll) {
+                graphics.disableScissor();
+            }
         }
 
         // 滚动条
