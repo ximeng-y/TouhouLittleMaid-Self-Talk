@@ -96,7 +96,7 @@ def selfCheckMains = ['EnvironmentContextTest', 'EnvironmentContextRendererTest'
                       'HistoryCoreTest', 'SelfTalkEventBufferTest', 'TlmMixinTargetTest',
                       'PrebuiltEntryCodecTest', 'SelfTalkReuseStoreTest', 'RequestLifecycleTest',
                       'AutonomousChatHistoryLifecycleTest', 'VoiceDirNamesTest',
-                      'AutomaticDispatchTest', 'InterChatFlowTest']
+                      'AutomaticDispatchTest', 'InterChatFlowTest', 'SelfTalkPauseTest']
 selfCheckMains.each { name ->
     tasks.register("selfCheck${name}", JavaExec) {
         group = 'verification'

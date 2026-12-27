@@ -9,6 +9,9 @@ import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMClient;
 import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMMessage;
 import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.Role;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
 import com.maidmod.selftalk.AutonomousChatHistoryMigration;
 import com.maidmod.selftalk.CallbackMessagesHost;
 import com.maidmod.selftalk.ContextLanguage;
@@ -17,6 +20,7 @@ import com.maidmod.selftalk.InterChatRequest;
 import com.maidmod.selftalk.MaidInterChatService;
 import com.maidmod.selftalk.MaidPersonaConfig;
 import com.maidmod.selftalk.MaidPersonaRuntime;
+import com.maidmod.selftalk.MaidSelfTalkPause;
 import com.maidmod.selftalk.MaidSelfTalkService;
 import com.maidmod.selftalk.OverheardChatContext;
 import com.maidmod.selftalk.PlayerPersonaChatSession;
@@ -277,6 +281,39 @@ public abstract class MaidAIChatManagerMixin {
             host.maid_self_talk$setOverheardRequest(source.overheardRequest());
         }
         ((PlayerChatRequestHost) callback).maid_self_talk$setPlayerChatRequest(request);
+    }
+
+    /**
+     * 玩家聊天发送阶段的暂停状态提示：实际回调属于玩家聊天来源且女仆正在暂停时，
+     * 仅在本次发送的临时消息副本末端追加固定提示，不改原列表与已登记历史。
+     */
+    @WrapOperation(method = "normalChat",
+            at = @At(value = "INVOKE",
+                    target = "Lcom/github/tartaricacid/touhoulittlemaid/ai/service/llm/LLMClient;chat(Lcom/github/tartaricacid/touhoulittlemaid/ai/manager/entity/LLMCallback;)V"))
+    private void maid_self_talk$wrapPlayerChatSend(LLMClient chatClient, LLMCallback callback,
+                                                   Operation<Void> original,
+                                                   @Local(argsOnly = true) List<LLMMessage> messages) {
+        PlayerChatContext.Source source = PlayerChatContext.sourceOf(messages);
+        if (source == null) {
+            original.call(chatClient, callback);
+            return;
+        }
+        CallbackMessagesHost host = CallbackMessagesHost.of(callback);
+        if (host != null) {
+            host.maid_self_talk$setPauseHintSource(CallbackMessagesHost.PauseHintSource.PLAYER_CHAT);
+        }
+        List<LLMMessage> base = callback.getMessages();
+        List<LLMMessage> prepared = MaidSelfTalkPause.prepareMessagesForSend(callback, base);
+        if (host == null || prepared == base) {
+            original.call(chatClient, callback);
+            return;
+        }
+        host.maid_self_talk$setMessages(prepared);
+        try {
+            original.call(chatClient, callback);
+        } finally {
+            host.maid_self_talk$setMessages(base);
+        }
     }
 
     @Inject(method = "normalChat", at = @At("TAIL"))

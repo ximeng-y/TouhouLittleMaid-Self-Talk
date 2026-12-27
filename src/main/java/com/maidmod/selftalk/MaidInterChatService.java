@@ -46,6 +46,10 @@ public final class MaidInterChatService {
         if (!Config.ENABLED.get()) {
             return false;
         }
+        // 暂停中的女仆按请求类型判断：主动发起暂停时拒绝，回应仅在允许非主人打断时放行
+        if (!MaidSelfTalkPause.allowsInterChat(maid, isResponder)) {
+            return false;
+        }
         MaidAIChatManager chatManager = maid.getAiChatManager();
         if (chatManager == null) return false;
         if (!AIConfig.LLM_ENABLED.get()) return false;
@@ -183,6 +187,11 @@ public final class MaidInterChatService {
             request.cancel();
             return false;
         }
+        // 正式派发前按请求类型复核暂停许可：确认期间开始暂停时经现有取消口收束
+        if (!MaidSelfTalkPause.allowsInterChat(maid, isResponder)) {
+            request.cancel();
+            return false;
+        }
         SelfTalkState.State state = SelfTalkState.get(maid.getId());
         state.interChatPending = true;
         state.interChatPendingSinceTick = maid.level().getServer().getTickCount();
@@ -195,9 +204,27 @@ public final class MaidInterChatService {
                         CallbackMessagesHost host = CallbackMessagesHost.of(callback);
                         if (host != null) {
                             host.maid_self_talk$setOverheardRequest(prepared.overheardRequest());
+                            host.maid_self_talk$setPauseHintSource(isResponder
+                                    ? CallbackMessagesHost.PauseHintSource.INTER_CHAT_RESPONDER
+                                    : CallbackMessagesHost.PauseHintSource.NONE);
                         }
                     },
-                    InterChatRequest::attachFormalCallback, callback -> site.client().chat(callback));
+                    InterChatRequest::attachFormalCallback, callback -> {
+                        List<LLMMessage> base = callback.getMessages();
+                        List<LLMMessage> preparedMessages = MaidSelfTalkPause.prepareMessagesForSend(callback, base);
+                        CallbackMessagesHost host = CallbackMessagesHost.of(callback);
+                        boolean replace = host != null && preparedMessages != base;
+                        if (replace) {
+                            host.maid_self_talk$setMessages(preparedMessages);
+                        }
+                        try {
+                            site.client().chat(callback);
+                        } finally {
+                            if (replace) {
+                                host.maid_self_talk$setMessages(base);
+                            }
+                        }
+                    });
             // 正式请求已实际发出：此刻才标记进入正式阶段（关键词规划／建索引阶段不算），
             // 链上第 3 轮起的交接校验以此为准；回调资源已在发送前绑定
             chain.markFormalPhase(maid);

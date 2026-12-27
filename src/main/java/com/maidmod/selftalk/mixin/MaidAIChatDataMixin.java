@@ -10,6 +10,8 @@ import com.maidmod.selftalk.AutonomousChatHistory;
 import com.maidmod.selftalk.AutonomousChatHistoryHost;
 import com.maidmod.selftalk.AutonomousChatHistoryMigration;
 import com.maidmod.selftalk.HistoryRetrievalCache;
+import com.maidmod.selftalk.MaidSelfTalkPauseHost;
+import com.maidmod.selftalk.MaidSelfTalkPauseState;
 import com.maidmod.selftalk.MaidSelfTalkService;
 import com.maidmod.selftalk.OverheardChatSavedData;
 import com.maidmod.selftalk.OverheardChatStore;
@@ -48,11 +50,20 @@ import java.util.List;
  * 因此新 tag 的读写必须客户端可用；服务端专属的状态访问（指纹附件）仍留在服务端分支内。
  */
 @Mixin(MaidAIChatData.class)
-public abstract class MaidAIChatDataMixin implements AutonomousChatHistoryHost {
+public abstract class MaidAIChatDataMixin implements AutonomousChatHistoryHost, MaidSelfTalkPauseHost {
 
     /** 每实例一份的独立档案（惰性创建：读写任一侧首次访问时建立） */
     @Unique
     private AutonomousChatHistory maid_self_talk$history;
+
+    /** 每实例一份的主动发言暂停状态：随女仆 AI 数据存档，不挂静态表 */
+    @Unique
+    private MaidSelfTalkPauseState maid_self_talk$pauseState = new MaidSelfTalkPauseState();
+
+    @Override
+    public MaidSelfTalkPauseState maid_self_talk$pauseState() {
+        return maid_self_talk$pauseState;
+    }
 
     @Override
     public AutonomousChatHistory maid_self_talk$autonomousHistory() {
@@ -181,6 +192,17 @@ public abstract class MaidAIChatDataMixin implements AutonomousChatHistoryHost {
         AutonomousChatHistoryHost.read(self, tag, dequeInOrder);
     }
 
+    @Inject(method = "writeToTag", at = @At("RETURN"))
+    private void maid_self_talk$writePauseState(CompoundTag tag, CallbackInfoReturnable<CompoundTag> cir) {
+        CompoundTag target = cir.getReturnValue() != null ? cir.getReturnValue() : tag;
+        maid_self_talk$pauseState.writeToTag(target);
+    }
+
+    @Inject(method = "readFromTag", at = @At("RETURN"))
+    private void maid_self_talk$readPauseState(CompoundTag tag, CallbackInfoReturnable<CompoundTag> cir) {
+        maid_self_talk$pauseState.readFromTag(tag);
+    }
+
     // ===== 历史清空（TLM 清理记忆） =====
 
     /**
@@ -206,6 +228,8 @@ public abstract class MaidAIChatDataMixin implements AutonomousChatHistoryHost {
     @Inject(method = "clearAllChatMemory", at = @At("TAIL"))
     private void maid_self_talk$clearProvenance(CallbackInfo ci) {
         MaidAIChatData self = (MaidAIChatData) (Object) this;
+        // 清空聊天记忆同步结束主动发言暂停；放在客户端早退之前，双端与运行时状态一致
+        maid_self_talk$pauseState.reset();
         EntityMaid maid = self.getMaid();
         AutonomousChatHistory history = maid_self_talk$autonomousHistory();
         history.clearValidContext();

@@ -17,7 +17,7 @@ import net.neoforged.neoforge.common.ModConfigSpec;
  * <p>
  * 通过 TLM 的公开扩展点 {@link AddClothConfigEvent} 挂到「AI 全局设置」分类下，
  * 结构为「女仆自言自语」父分类，子页按功能划分（态 1／态 2／欢迎语／自话提示词／
- * 互聊／环境感知／女仆身份），实际清单以 {@code onAddClothConfig} 内挂载为准。
+ * 互聊／环境感知／女仆身份／主动发言暂停），实际清单以 {@code onAddClothConfig} 内挂载为准。
  * <b>注意：</b>本类引用了 cloth 客户端类，只能在安装了 cloth-config 时加载，
  * 因此不走自动注册注解，改由主类在运行时判断后反射注册
  * （未装 cloth-config 时跳过、不影响核心功能）。
@@ -222,6 +222,19 @@ public final class SelfTalkClothConfig {
                 .setSaveConsumer(v -> saveBool(Config.MAID_IDENTITY_TOOL_ENABLED, v))
                 .build());
         main.add(maidIdentity.build());
+
+        SubCategoryBuilder selfTalkPause = entryBuilder.startSubCategory(
+                        Component.translatable("config.maid_self_talk.self_talk_pause"))
+                .setExpanded(false)
+                .setTooltip(Component.translatable("config.maid_self_talk.self_talk_pause.tooltip"));
+        selfTalkPause.add(entryBuilder.startBooleanToggle(
+                        Component.translatable("config.maid_self_talk.self_talk_pause.tool_enabled"),
+                        Config.SELF_TALK_PAUSE_TOOL_ENABLED.get())
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable("config.maid_self_talk.self_talk_pause.tool_enabled.tooltip"))
+                .setSaveConsumer(v -> saveBool(Config.SELF_TALK_PAUSE_TOOL_ENABLED, v))
+                .build());
+        main.add(selfTalkPause.build());
 
         globalAi.addEntry(main.build());
     }

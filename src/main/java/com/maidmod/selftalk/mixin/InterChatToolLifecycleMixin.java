@@ -10,6 +10,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.maidmod.selftalk.CallbackMessagesHost;
 import com.maidmod.selftalk.Config;
 import com.maidmod.selftalk.InterChatCallback;
+import com.maidmod.selftalk.MaidSelfTalkPause;
 import com.maidmod.selftalk.OverheardRequestContext;
 import com.maidmod.selftalk.SelfTalkCallback;
 import com.maidmod.selftalk.SelfTalkWaitingBubbles;
@@ -92,6 +93,21 @@ public abstract class InterChatToolLifecycleMixin implements CallbackMessagesHos
         maid_self_talk$requestContext = request == null ? OverheardRequestContext.empty() : request;
     }
 
+    @Unique
+    private CallbackMessagesHost.PauseHintSource maid_self_talk$pauseSource =
+            CallbackMessagesHost.PauseHintSource.NONE;
+
+    @Override
+    public CallbackMessagesHost.PauseHintSource maid_self_talk$pauseHintSource() {
+        return maid_self_talk$pauseSource;
+    }
+
+    @Override
+    public void maid_self_talk$setPauseHintSource(CallbackMessagesHost.PauseHintSource source) {
+        this.maid_self_talk$pauseSource = source == null
+                ? CallbackMessagesHost.PauseHintSource.NONE : source;
+    }
+
     /**
      * 单个工具执行入口：请求作废后不再真正执行工具（也就不会刷新气泡、不会产生后续异步链）。
      * 直接返回「已完成的 nextCallback」——与 TLM 未执行工具的返回形状一致，
@@ -147,22 +163,26 @@ public abstract class InterChatToolLifecycleMixin implements CallbackMessagesHos
             }, require = 2, expect = 2)
     private void maid_self_talk$stripOverheardFromToolContinuation(
             LLMClient client, LLMCallback callback, Operation<Void> original) {
-        if (Config.OVERHEARD_ENABLED.get()) {
-            original.call(client, callback);
-            return;
-        }
-        List<LLMMessage> messages = callback.getMessages();
         CallbackMessagesHost host = CallbackMessagesHost.of(callback);
         if (host == null) {
             original.call(client, callback);
             return;
         }
-        List<LLMMessage> sanitized = host.maid_self_talk$overheardRequest().replaceIn(messages);
-        if (sanitized == messages) {
+        // 来源标记随实际发送的回调：外层回调的玩家聊天／互聊回应来源传给续发回调
+        CallbackMessagesHost outerHost = (CallbackMessagesHost) (Object) this;
+        host.maid_self_talk$setPauseHintSource(outerHost.maid_self_talk$pauseHintSource());
+        List<LLMMessage> messages = callback.getMessages();
+        // 偷听开关开启时保留原消息；关闭时只替换首次注入的那条指令消息
+        List<LLMMessage> base = Config.OVERHEARD_ENABLED.get()
+                ? messages
+                : host.maid_self_talk$overheardRequest().replaceIn(messages);
+        // 暂停状态提示仅在本次发送副本末端追加，不改原列表／历史
+        List<LLMMessage> prepared = MaidSelfTalkPause.prepareMessagesForSend(callback, base);
+        if (prepared == messages) {
             original.call(client, callback);
             return;
         }
-        host.maid_self_talk$setMessages(sanitized);
+        host.maid_self_talk$setMessages(prepared);
         try {
             original.call(client, callback);
         } finally {

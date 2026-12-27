@@ -109,6 +109,10 @@ public final class Config {
     public static ModConfigSpec.BooleanValue MAID_IDENTITY_ENABLED;
     /** 附近女仆查询 Tool 开关（仅启动时读取，改动需重启） */
     public static ModConfigSpec.BooleanValue MAID_IDENTITY_TOOL_ENABLED;
+
+    // ===== 主动发言暂停 =====
+    /** 暂停与恢复主动发言 Tool 开关（仅启动时读取，改动需重启） */
+    public static ModConfigSpec.BooleanValue SELF_TALK_PAUSE_TOOL_ENABLED;
     /** 偷听总开关：关闭后不采集，也不读取或注入已有资料 */
     public static ModConfigSpec.BooleanValue OVERHEARD_ENABLED;
     /** 附近玩家聊天偷听：采集半径（格） */
@@ -330,6 +334,16 @@ public final class Config {
                 两者都只降低模型照抄内部标识符的风险，不拦截输出。
                 工具一旦注册，玩家聊天与自言自语/互聊的请求都会看到它（是否带工具仍由
                 玩家级 Tool 开关决定）。是否注册在启动时读取一次，修改后需重启服务端。
+                默认开启。""")
+                .define("toolEnabled", true);
+        builder.pop();
+
+        builder.push("self_talk_pause");
+        SELF_TALK_PAUSE_TOOL_ENABLED = builder.comment("""
+                注册「暂停主动发言」与「恢复主动发言」两个 Tool，让女仆可以自行暂停一段时间的
+                自言自语、登录欢迎语与互聊发起，并提前恢复。主动发言暂停期间仍可正常回应主人的聊天；
+                互聊回应默认仍可打断暂停，可在调用暂停工具时选择不允许。
+                是否注册在启动时读取一次，修改后需重启服务端；专用服务器请修改服务端配置。
                 默认开启。""")
                 .define("toolEnabled", true);
         builder.pop();
