@@ -32,7 +32,7 @@ A mod that adds **self-talk / welcome greetings / maid-to-maid chats** to [Touho
 ## Installation
 
 1. Install the mod: download the jar for your version (both client and server must install it, using the same platform and version)
-2. Launch the game and enable the master switch: Maid AI settings → Global AI settings → "Maid Self-Talk" → Enable; Maid Inter-Chat needs to be enabled separately in its own sub-page
+2. Automatic chat is on by default. Updates keep your existing setting. To change it, go to Maid AI settings → Global AI settings → "Maid Self-Talk" → "Enable Automatic Chat". Enable "Maid Inter-Chat" separately on its own settings page.
 
 ## Usage
 

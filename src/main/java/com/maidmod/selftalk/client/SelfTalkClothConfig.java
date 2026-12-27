@@ -41,7 +41,7 @@ public final class SelfTalkClothConfig {
                 .setTooltip(Component.translatable("config.maid_self_talk.title.tooltip"));
         main.add(entryBuilder.startBooleanToggle(Component.translatable("config.maid_self_talk.enabled"),
                         Config.ENABLED.get())
-                .setDefaultValue(false)
+                .setDefaultValue(Config.ENABLED.getDefault())
                 .setTooltip(Component.translatable("config.maid_self_talk.enabled.tooltip"))
                 .setSaveConsumer(v -> saveBool(Config.ENABLED, v))
                 .build());

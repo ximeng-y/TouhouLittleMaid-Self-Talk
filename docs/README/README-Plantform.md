@@ -30,7 +30,7 @@
 ## 安装
 
 1. 安装 mod：下载对应版本的 jar（客户端与服务端均需安装，且使用同一平台、同一版本）
-2. 打开总开关：女仆 AI 设置 → AI 全局设置 →「女仆自言自语」→ 启用；「女仆互聊」需在其子页单独启用
+2. 自动聊天默认开启，更新后保留原有设置。可在女仆 AI 设置 → AI 全局设置 →「女仆自言自语」→「启用自动聊天」中调整。「女仆互聊」需在其子页单独启用。
 
 ## 使用
 
@@ -98,7 +98,7 @@ A mod that adds **self-talk / welcome greetings / maid-to-maid chats** to Touhou
 ## Installation
 
 1. Install the mod: download the jar for your version (both client and server must install it, using the same platform and version)
-2. Enable the master switch: Maid AI settings → Global AI settings → "Maid Self-Talk" → Enable; Maid Inter-Chat needs to be enabled separately in its own sub-page
+2. Automatic chat is on by default. Updates keep your existing setting. To change it, go to Maid AI settings → Global AI settings → "Maid Self-Talk" → "Enable Automatic Chat". Enable "Maid Inter-Chat" separately on its own settings page.
 
 ## Usage
 
