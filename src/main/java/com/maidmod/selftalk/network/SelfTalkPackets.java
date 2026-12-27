@@ -40,8 +40,10 @@ public final class SelfTalkPackets {
     // Response 新增 prebuiltAudioEnabled 布尔字段；
     // v17：自定义 Prompt 存储上限 500 → 2048、流上限 600 → 2200；结构化人设由「四栏合计 4096」
     // 改为「每栏各自 4096」，单栏流上限不变，保存校验改为逐栏；
+    // v18：新增服务器设置整页读取与一次保存三包（C2S Request/Set + S2C Response，序号 27、28、29），
+    // 预制复用 Set 撤下管理员操作码 8～11；
     // 不做向后兼容（既定决策），升版让不匹配版本在协商期被拒绝（服务端与旧版客户端互不兼容）
-    private static final String PROTOCOL_VERSION = "17";
+    private static final String PROTOCOL_VERSION = "18";
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(MaidSelfTalkMod.MODID, "main"),
@@ -148,6 +150,16 @@ public final class SelfTalkPackets {
         CHANNEL.registerMessage(nextId++, ReuseConfigResponseMessage.class,
                 ReuseConfigResponseMessage::encode, ReuseConfigResponseMessage::decode,
                 ReuseConfigResponseMessage::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        // 原 0~26 之后追加为 27、28、29：服务器设置整页读取与一次保存
+        CHANNEL.registerMessage(nextId++, ServerSettingsRequestMessage.class,
+                ServerSettingsRequestMessage::encode, ServerSettingsRequestMessage::decode,
+                ServerSettingsRequestMessage::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(nextId++, ServerSettingsSetMessage.class,
+                ServerSettingsSetMessage::encode, ServerSettingsSetMessage::decode,
+                ServerSettingsSetMessage::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(nextId++, ServerSettingsResponseMessage.class,
+                ServerSettingsResponseMessage::encode, ServerSettingsResponseMessage::decode,
+                ServerSettingsResponseMessage::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 
     /** 每玩家每秒限流：防恶意客户端包风暴（正常设置界面操作远低于该频率；人设拆分链共用） */

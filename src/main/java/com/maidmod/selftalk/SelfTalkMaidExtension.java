@@ -46,6 +46,23 @@ import java.util.Locale;
 @LittleMaidExtension
 public class SelfTalkMaidExtension implements ILittleMaid {
 
+    /** 本次启动实际注册状态：仅供服务器设置页区分「已保存」与「已注册」，不随配置修改或重载变化 */
+    private static volatile boolean nearbyMaidContextRegistered;
+    private static volatile boolean nearbyMaidToolRegistered;
+    private static volatile boolean pauseToolsRegistered;
+
+    public static boolean isNearbyMaidContextRegistered() {
+        return nearbyMaidContextRegistered;
+    }
+
+    public static boolean isNearbyMaidToolRegistered() {
+        return nearbyMaidToolRegistered;
+    }
+
+    public static boolean isPauseToolsRegistered() {
+        return pauseToolsRegistered;
+    }
+
     @Override
     public void registerAIMaidContext(GameContextRegister register) {
         if (!Config.MAID_IDENTITY_ENABLED.get()) {
@@ -53,6 +70,7 @@ public class SelfTalkMaidExtension implements ILittleMaid {
         }
         // 只追加分类项，不新建分类、不复用上游 key，原实体列表项保持原样
         register.registerContext(MaidIdentityContext.CATEGORY, new MaidIdentityContext());
+        nearbyMaidContextRegistered = true;
         MaidSelfTalkMod.LOGGER.info("Nearby maid identity context registered");
     }
 
@@ -61,12 +79,14 @@ public class SelfTalkMaidExtension implements ILittleMaid {
         if (Config.MAID_IDENTITY_TOOL_ENABLED.get()) {
             // 注册进 TLM 的全局工具表：与内置工具同一张表、同一次请求下发，模型自行决定是否调用
             register.register(new NearbyMaidTool());
+            nearbyMaidToolRegistered = true;
             MaidSelfTalkMod.LOGGER.info("Nearby maid identity tool registered");
         }
         if (Config.SELF_TALK_PAUSE_TOOL_ENABLED.get()) {
             // 暂停与恢复工具始终成对注册，且不随暂停状态或总开关动态变化
             register.register(new PauseSelfTalkTool());
             register.register(new ResumeSelfTalkTool());
+            pauseToolsRegistered = true;
             MaidSelfTalkMod.LOGGER.info("Self-talk pause tools registered");
         }
     }

@@ -108,6 +108,15 @@ public final class SelfTalkPlayerSettingsClient {
         }
     }
 
+    /** 收到服务端服务器设置响应后转交当前设置页（会话与序号校验在服务器面板内） */
+    public static void onServerSettingsResponse(
+            com.maidmod.selftalk.network.ServerSettingsResponseMessage msg) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.screen instanceof SelfTalkPlayerSettingsScreen screen) {
+            screen.applyServerSettingsResponse(msg);
+        }
+    }
+
     /** 人设保存提交时登记：请求发出即登记（实体 id + 女仆 UUID），回包到达后据此独立确认客户端宿主 */
     public static void registerPersonaSave(UUID requestId, EntityMaid maid) {
         if (requestId == null || maid == null) {
