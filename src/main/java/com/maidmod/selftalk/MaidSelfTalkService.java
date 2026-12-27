@@ -70,6 +70,10 @@ public final class MaidSelfTalkService {
         if (!Config.ENABLED.get()) {
             return false;
         }
+        // 暂停中的女仆不发起自话或欢迎语；检查位于准备期、预制复用分流与额度消耗之前
+        if (!MaidSelfTalkPause.allowsProactive(maid)) {
+            return false;
+        }
         MaidAIChatManager chatManager = maid.getAiChatManager();
         if (chatManager == null) {
             return false;
@@ -306,6 +310,10 @@ public final class MaidSelfTalkService {
         // 正式派发前再复核总开关：准备期可能在异步路径里跨过关闭时刻。
         // 关闭时返回失败，不置 pending、不建回调、不发正式生成
         if (!Config.ENABLED.get()) {
+            return false;
+        }
+        // 准备期结束后再复核一次：确认期间开始暂停时同样不正式派发
+        if (!MaidSelfTalkPause.allowsProactive(maid)) {
             return false;
         }
         // 入库资格在创建回调之前冻结：FULL 一律不入库；COMPACT／RETRIEVAL 仅本次有实际偷听

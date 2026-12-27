@@ -208,7 +208,8 @@ public class InterChatCallback extends LLMCallback {
             public AutonomousChatRecord deliver() { return deliverSuccess(maid, chatText, ttsText); }
             public boolean canChain() { return chain == null || chain.canChain(); }
             public boolean peerAvailable(AutonomousChatRecord own) {
-                return own != null && peer != null && peer.isAlive() && peer.level() instanceof ServerLevel;
+                return own != null && peer != null && peer.isAlive() && peer.level() instanceof ServerLevel
+                        && MaidSelfTalkPause.allowsInterChat(peer, true);
             }
             public double probability() { return Config.INTER_CHAT_CHAIN_PROBABILITY.get(); }
             public double draw() { return maid.getRandom().nextDouble(); }

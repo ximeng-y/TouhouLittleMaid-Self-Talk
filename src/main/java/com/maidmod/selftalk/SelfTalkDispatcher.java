@@ -59,6 +59,10 @@ public final class SelfTalkDispatcher {
         if (!Config.ENABLED.get()) {
             return;
         }
+        // 暂停中的发起者不新建互聊链与请求
+        if (!MaidSelfTalkPause.allowsProactive(initiator)) {
+            return;
+        }
         InterChatChain chain = InterChatChain.create(initiator, responder);
         boolean accepted = submit(initiator, new SelfTalkState.DeferredRequest(
                 SelfTalkState.RequestKind.INTER_CHAT_INITIATOR, responder, null, null, 0, broadcastRange, 1,
@@ -83,6 +87,11 @@ public final class SelfTalkDispatcher {
             InterChatChain.releaseById(chainId);
             return;
         }
+        // 暂停中的回答者按回应许可判断；拒绝时收掉调用方持有的旧链
+        if (!MaidSelfTalkPause.allowsInterChat(responder, true)) {
+            InterChatChain.releaseById(chainId);
+            return;
+        }
         submit(responder, new SelfTalkState.DeferredRequest(
                 SelfTalkState.RequestKind.INTER_CHAT_RESPONDER, initiator, peerMessageId, peerText, 0,
                 broadcastRange, chainRound, chainId));
@@ -98,6 +107,14 @@ public final class SelfTalkDispatcher {
     private static boolean submit(EntityMaid maid, SelfTalkState.DeferredRequest req) {
         // 总开关关闭：拒绝新请求（不改状态、不入队）
         if (!Config.ENABLED.get()) {
+            return false;
+        }
+        // 暂停许可在创建或修改状态、入队与业务调用前复核；互聊请求被拒时收掉随请求携带的链
+        if (!MaidSelfTalkPause.allowsInterChat(maid,
+                req.kind() == SelfTalkState.RequestKind.INTER_CHAT_RESPONDER)) {
+            if (req.chainId() != 0) {
+                InterChatChain.releaseById(req.chainId());
+            }
             return false;
         }
         SelfTalkState.State state = SelfTalkState.get(maid.getId());
@@ -231,6 +248,14 @@ public final class SelfTalkDispatcher {
         }
         // 总开关关闭：不再调用业务服务；互聊请求携带的链必须在拒绝时收掉，不能留下锁
         if (!Config.ENABLED.get()) {
+            if (req.chainId() != 0) {
+                InterChatChain.releaseById(req.chainId());
+            }
+            return false;
+        }
+        // 顺延期间可能开始暂停：正式派发前按请求类型复核，拒绝时释放互聊链
+        if (!MaidSelfTalkPause.allowsInterChat(maid,
+                req.kind() == SelfTalkState.RequestKind.INTER_CHAT_RESPONDER)) {
             if (req.chainId() != 0) {
                 InterChatChain.releaseById(req.chainId());
             }

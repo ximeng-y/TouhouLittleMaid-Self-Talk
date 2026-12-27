@@ -30,6 +30,7 @@ public final class InterChatFlowTest {
         releaseKeepsNewChain();
         historyPreservesIdentity();
         nextTurnPreservesOwnership();
+        pauseGating();
         InterChatToolBindingTest.bytecode();
         System.out.println("InterChatFlowTest: all " + checks + " checks passed");
     }
@@ -197,6 +198,52 @@ public final class InterChatFlowTest {
         check("续接按消息序号加一", next.round() == 2);
     }
 
+    private static void pauseGating() {
+        // B 暂停且不允许打断：A1 照常交付并写入双方窗口，B 不发请求也不抽样，链与对锁正常释放
+        Pair blocked = new Pair(1, 3);
+        blocked.pauseB.pause(300, false);
+        blocked.run();
+        check("暂停不可打断：A1 正常可见并入双方窗口",
+                blocked.visible.equals(List.of("A1"))
+                        && blocked.windows.get(10).size() == 1
+                        && blocked.windows.get(20).size() == 1);
+        check("暂停不可打断：不抽概率、不发回应、链与双方锁释放",
+                blocked.draws == 0 && blocked.responderRequests == 0
+                        && blocked.registry.size() == 0
+                        && blocked.unlocks.equals(List.of("10:1", "20:1")));
+
+        // A1 交付阶段 A 暂停自己且不允许打断：B2 仍正常回应，再轮 A 时归档后停止
+        Pair selfPaused = new Pair(1, 4);
+        selfPaused.duringDelivery = () -> {
+            selfPaused.pauseA.pause(300, false);
+            selfPaused.duringDelivery = () -> {};
+        };
+        selfPaused.run();
+        check("交付阶段暂停自己不提前阻断对方回应",
+                selfPaused.visible.equals(List.of("A1", "B2"))
+                        && selfPaused.responderRequests == 1);
+        check("轮到暂停自己且不可打断时归档后停止",
+                selfPaused.windows.get(10).size() == 2 && selfPaused.windows.get(20).size() == 2
+                        && selfPaused.draws == 1 && selfPaused.registry.size() == 0
+                        && selfPaused.unlocks.equals(List.of("10:1", "20:1")));
+
+        // B 暂停但允许打断：沿用原概率与链轮数，回应不恢复也不重置暂停
+        Pair baseline = new Pair(1, 3);
+        baseline.run();
+        Pair interruptible = new Pair(1, 3);
+        interruptible.pauseB.pause(300, true);
+        int remainingBefore = interruptible.pauseB.remainingPauseTicks();
+        interruptible.run();
+        check("暂停允许打断：沿用原概率与链轮数",
+                interruptible.visible.equals(baseline.visible)
+                        && interruptible.responderRequests == baseline.responderRequests
+                        && interruptible.draws == baseline.draws);
+        check("互聊回应不恢复或重置暂停",
+                interruptible.pauseB.isPaused()
+                        && interruptible.pauseB.remainingPauseTicks() == remainingBefore
+                        && interruptible.pauseB.allowNonOwnerInterrupt());
+    }
+
     private record Message(UUID id, int speaker, int receiver, String text) {
     }
 
@@ -211,6 +258,8 @@ public final class InterChatFlowTest {
         final List<String> visible = new ArrayList<>();
         final List<String> discarded = new ArrayList<>();
         final List<String> unlocks = new ArrayList<>();
+        final MaidSelfTalkPauseState pauseA = new MaidSelfTalkPauseState();
+        final MaidSelfTalkPauseState pauseB = new MaidSelfTalkPauseState();
         final boolean[] eligible = {true, true, true, true, true};
         final double probability;
         final int maximum;
@@ -223,6 +272,11 @@ public final class InterChatFlowTest {
         boolean interrupted;
         boolean peerAvailable = true;
         boolean formalPhase = true;
+        Runnable duringDelivery = () -> {};
+
+        MaidSelfTalkPauseState pauseOf(int maid) {
+            return maid == 10 ? pauseA : pauseB;
+        }
 
         Pair(double probability, int maximum) {
             this.probability = probability;
@@ -279,10 +333,14 @@ public final class InterChatFlowTest {
             if (pair.suppressed != receiver) {
                 pair.windows.get(receiver).add(message);
             }
+            pair.duringDelivery.run();
             return message;
         }
         public boolean canChain() { return !pair.interrupted; }
-        public boolean peerAvailable(Message message) { return message != null && pair.peerAvailable; }
+        public boolean peerAvailable(Message message) {
+            return message != null && pair.peerAvailable
+                    && pair.pauseOf(receiver).allowsSpeak(true);
+        }
         public double probability() { return pair.probability; }
         public double draw() { pair.draws++; return pair.sample; }
         public void next(Message message) {
