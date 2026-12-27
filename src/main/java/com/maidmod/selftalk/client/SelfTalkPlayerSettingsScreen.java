@@ -3132,12 +3132,16 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         if (visible(promptGlobalCaptionRect)) {
             graphics.drawString(font, globalLabel, promptGlobalCaptionRect.x, promptGlobalCaptionRect.y,
                     editable ? SetupUi.C_TEXT : SetupUi.C_MUTED, true);
+        }
+        if (visible(promptGlobalBoxRect)) {
             drawPromptBox(graphics, globalPromptBox, promptGlobalBoxRect, mouseX, mouseY, modal, editable);
         }
         String maidLabel = Component.translatable(PREFIX + "custom_prompt.maid_title", maidName()).getString();
         if (visible(promptMaidCaptionRect)) {
             graphics.drawString(font, maidLabel, promptMaidCaptionRect.x, promptMaidCaptionRect.y,
                     editable ? SetupUi.C_TEXT : SetupUi.C_MUTED, true);
+        }
+        if (visible(promptMaidBoxRect)) {
             drawPromptBox(graphics, maidPromptBox, promptMaidBoxRect, mouseX, mouseY, modal, editable);
         }
         if (visible(promptOverrideRect)) {
