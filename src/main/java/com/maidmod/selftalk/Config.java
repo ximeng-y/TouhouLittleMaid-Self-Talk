@@ -97,9 +97,9 @@ public final class Config {
     // ===== 预制复用（实验性，默认关闭） =====
     /** 环境匹配下限 n：候选条目与本次注入环境逐 key 严格相等的数量达标才算候选 */
     public static ModConfigSpec.IntValue PREBUILT_MIN_MATCHING_CONTEXTS;
-    /** 旧兼容保留项：概率，已不生效（issue #108 起由世界设置承载）；保留键避免被当作未知项移除 */
+    /** 命中概率（0~100）：候选充足后按此概率决定是否复用 */
     public static ModConfigSpec.IntValue PREBUILT_HIT_CHANCE_PERCENT;
-    /** 旧兼容保留项：最低可用条数，已不生效（issue #108 起由世界设置承载） */
+    /** 候选条数下限 m：达标候选不足该数量时直接走真实生成 */
     public static ModConfigSpec.IntValue PREBUILT_MIN_ELIGIBLE_ENTRIES;
     /** 每个指纹每个来源（欢迎语／自话各自计）的库存条数上限 k */
     public static ModConfigSpec.IntValue PREBUILT_MAX_ENTRIES_PER_SOURCE;
@@ -113,13 +113,14 @@ public final class Config {
     // ===== 主动发言暂停 =====
     /** 暂停与恢复主动发言 Tool 开关（仅启动时读取，改动需重启） */
     public static ModConfigSpec.BooleanValue SELF_TALK_PAUSE_TOOL_ENABLED;
+    // ===== 附近玩家聊天偷听 =====
     /** 偷听总开关：关闭后不采集，也不读取或注入已有资料 */
     public static ModConfigSpec.BooleanValue OVERHEARD_ENABLED;
-    /** 附近玩家聊天偷听：采集半径（格） */
+    /** 偷听采集半径（格，球形距离），以发送玩家为中心 */
     public static ModConfigSpec.DoubleValue OVERHEARD_HEARING_RADIUS;
-    /** 附近玩家聊天偷听：每只女仆独立保存锚点的概率 */
+    /** 每只存活女仆独立保存锚点的概率（0~1） */
     public static ModConfigSpec.DoubleValue OVERHEARD_ACQUIRE_PROBABILITY;
-    /** 附近玩家聊天偷听：近期片段注入自动聊天的概率 */
+    /** 自话单次触发／互聊整条链开始时的近期召回注入概率（0~1） */
     public static ModConfigSpec.DoubleValue OVERHEARD_INJECT_PROBABILITY;
 
     public static final ModConfigSpec SPEC;
@@ -156,7 +157,7 @@ public final class Config {
                 .defineInRange("maxIntervalSeconds", 300, 10, 86400);
         STATE1_PLAYER_RANGE = builder.comment("态 1：半径多少格内有玩家时才触发")
                 .defineInRange("playerRange", 16.0, 1.0, 512.0);
-        STATE1_KEEP_SELF_TALK_COUNT = builder.comment("态 1：自言自语保留上下文条数。达到或超过该条数时触发一次遗忘，仅保留最近一次自言自语")
+        STATE1_KEEP_SELF_TALK_COUNT = builder.comment("态 1：自言自语保留上下文条数。超过该条数时触发一次遗忘，仅保留最近一次自言自语")
                 .defineInRange("keepSelfTalkCount", 5, 1, 50);
         builder.pop();
 
@@ -169,7 +170,7 @@ public final class Config {
                 .defineInRange("maxIntervalSeconds", 600, 10, 86400);
         STATE2_PLAYER_RANGE = builder.comment("态 2：半径多少格内有玩家时才触发")
                 .defineInRange("playerRange", 32.0, 1.0, 512.0);
-        STATE2_KEEP_SELF_TALK_COUNT = builder.comment("态 2：自言自语保留上下文条数。达到或超过该条数时触发一次遗忘，仅保留最近一次自言自语")
+        STATE2_KEEP_SELF_TALK_COUNT = builder.comment("态 2：自言自语保留上下文条数。超过该条数时触发一次遗忘，仅保留最近一次自言自语")
                 .defineInRange("keepSelfTalkCount", 3, 1, 50);
         builder.pop();
 
@@ -280,11 +281,11 @@ public final class Config {
                 不控制模型上下文——自话参与模型请求的条数上限固定为 512，不受此项影响。
                 容量代价：每条记录在存档与打开聊天界面的同步包里都带完整正文（自话含 TTS 段），
                 有效自话上下文（最多 512 条完整正文）、自话指纹与 TLM 历史（最多 512 条）
-                写进同一份 AI 数据并整份同步。同步包 NBT 解码上限为 2 MiB，
+                写进同一份 AI 数据并整份同步。同步包受原版载荷上限（1 MB）与 NBT 解码上限（2 MiB）约束，
                 档案灌满且单条正文很长时可能超限，表现为该女仆的聊天界面无法打开；
                 建议不超过 2000 左右，配得越大越容易触发。
                 调小后重新读档按最旧淘汰超出部分，被淘汰的展示记录不可恢复。
-                只允许在此配置文件修改，游戏内设置界面不提供该项。""")
+                管理员可在游戏内「服务器设置 → 发言频率与记录」修改，也可直接编辑本配置文件。""")
                 .defineInRange("maxStoredMessages", 1000, 1, 100000);
         builder.pop();
 
@@ -296,13 +297,13 @@ public final class Config {
                 .defineInRange("minMatchingContexts", 4, 1, 64);
         PREBUILT_HIT_CHANCE_PERCENT = builder.comment("""
                 旧兼容保留项，已不生效：旧版这里是预制复用的命中概率。
-                该值现由世界设置承载（预制复用设置浮层 → 服务器设置），按主人个人参数解析；
+                该值现由世界设置承载（服务器设置 → 预制回复 → 当前世界的设置），按主人个人参数解析；
                 保留该键只为避免配置框架把已有键当作未知项移除，运行时不再读取，
                 也不用于新存档初始化或迁移。""")
                 .defineInRange("hitChancePercent", 60, 0, 100);
         PREBUILT_MIN_ELIGIBLE_ENTRIES = builder.comment("""
                 旧兼容保留项，已不生效：旧版这里是预制复用的候选条数下限 m。
-                该值现由世界设置承载（预制复用设置浮层 → 服务器设置），按主人个人参数解析；
+                该值现由世界设置承载（服务器设置 → 预制回复 → 当前世界的设置），按主人个人参数解析；
                 保留该键只为避免配置框架把已有键当作未知项移除，运行时不再读取，
                 也不用于新存档初始化或迁移。""")
                 .defineInRange("minEligibleEntries", 8, 1, 100000);
@@ -321,9 +322,9 @@ public final class Config {
                 名称取值：命名牌名称优先，未命名但使用 TLM 内置模型的返回该模型的预置名称
                 （如「博丽灵梦」），使用 YSM 或第三方自定义模型的仍视为未命名。
                 预置名称跟随发起查询的女仆的聊天语言，取不到该语言的翻译时用英文。
-                是否注册此项在启动时读取一次，修改后需重启服务端；女仆名称等数据每次查询时实时读取，
-                改名后下一次查询即为新名称，UUID 不变。
-                专用服务器需修改服务端配置。默认开启。""")
+                是否注册此项在启动时读取一次，修改后需重启服务端；
+                女仆名称等数据每次查询时实时读取，改名后下一次查询即为新名称，UUID 不变。
+                可在「服务器设置 → 环境感知」或服务端配置中修改。默认开启。""")
                 .define("enabled", true);
         MAID_IDENTITY_TOOL_ENABLED = builder.comment("""
                 注册「查询附近女仆」Tool（query_nearby_maids），供模型自行决定是否调用：
@@ -343,7 +344,7 @@ public final class Config {
                 注册「暂停主动发言」与「恢复主动发言」两个 Tool，让女仆可以自行暂停一段时间的
                 自言自语、登录欢迎语与互聊发起，并提前恢复。主动发言暂停期间仍可正常回应主人的聊天；
                 互聊回应默认仍可打断暂停，可在调用暂停工具时选择不允许。
-                是否注册在启动时读取一次，修改后需重启服务端；专用服务器请修改服务端配置。
+                是否注册在启动时读取一次，修改后需重启服务端；可在「服务器设置 → 通用设置」或服务端配置中修改。
                 默认开启。""")
                 .define("toolEnabled", true);
         builder.pop();
@@ -358,7 +359,7 @@ public final class Config {
                 .define("enabled", true);
         OVERHEARD_HEARING_RADIUS = builder.comment("""
                 附近玩家聊天偷听：采集半径（格）。以发送玩家所在位置为中心按球形距离筛选女仆，
-                只采集该玩家所在维度内的存活女仆。属于管理员配置，玩家设置界面不提供该项。""")
+                只采集该玩家所在维度内的存活女仆。属于管理员配置，玩家设置界面不提供该项，管理员可在「服务器设置 → 偷听玩家聊天」调整。""")
                 .defineInRange("hearingRadius", 32.0, 1.0, 512.0);
         OVERHEARD_ACQUIRE_PROBABILITY = builder.comment("""
                 每只符合条件的存活女仆独立保存该条聊天为近期锚点的概率（0~1）。
