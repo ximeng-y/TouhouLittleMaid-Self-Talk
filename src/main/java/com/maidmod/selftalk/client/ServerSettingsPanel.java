@@ -720,7 +720,8 @@ public final class ServerSettingsPanel {
                     row.unitX = row.inputX + row.inputW + (unitW > 0 ? innerGap : 0);
                 }
                 row.inputTextBoxX = row.inputX + 2;
-                row.inputTextBoxY = row.inputY + 2;
+                // 无边框输入框从自身 Y 起绘制文字，此处按框高与字体行高计算垂直居中位置
+                row.inputTextBoxY = row.inputY + (CTRL_HEIGHT - font.lineHeight) / 2;
                 row.inputTextBoxW = Math.max(10, row.inputW - 4);
             }
         }
@@ -1660,7 +1661,7 @@ public final class ServerSettingsPanel {
         EditBox box = boxes[id];
         if (box != null) {
             box.setX(row.inputTextBoxX);
-            box.setY(inputY + 2);
+            box.setY(inputY + (CTRL_HEIGHT - font.lineHeight) / 2);
             box.setWidth(row.inputTextBoxW);
             box.setTextColor(error ? 0xFFFFABA9 : 0xFFFFFFFF);
             box.setTextColorUneditable(0xFF9999AD);
