@@ -130,7 +130,7 @@ public final class ServerSettingsPanel {
 
     // ===== 输入与焦点 =====
     private String focusedKey;
-    private final EditBox[] boxes = new EditBox[ServerSetting.COUNT];
+    private final ServerInputBox[] boxes = new ServerInputBox[ServerSetting.COUNT];
     /** ID 0 是布尔开关没有输入框，不能用 boxes[0] 判断是否已创建 */
     private boolean boxesReady;
     private boolean suppressBoxEdit;
@@ -795,7 +795,7 @@ public final class ServerSettingsPanel {
                 continue;
             }
             int id = setting.id();
-            EditBox box = new EditBox(font, 0, -1000, 10, 16, Component.empty());
+            ServerInputBox box = new ServerInputBox(font);
             box.setBordered(false);
             box.setMaxLength(setting.type() == ServerSetting.Type.STRING
                     ? ServerSetting.MAX_TEXT_LENGTH : 16);
@@ -819,22 +819,29 @@ public final class ServerSettingsPanel {
             if (setting.type() == ServerSetting.Type.BOOLEAN) {
                 continue;
             }
-            EditBox box = boxes[setting.id()];
+            ServerInputBox box = boxes[setting.id()];
             RowLayout row = rows.get(setting.id());
             if (row == null) {
                 box.setVisible(false);
                 box.setY(-1000);
             } else {
                 box.setVisible(true);
-                box.setX(row.inputTextBoxX);
-                box.setY(screenY(row) + row.inputTextBoxY);
-                box.setWidth(row.inputTextBoxW);
+                placeInputBox(box, row, screenY(row));
                 boolean editable = canEditNow();
                 box.setEditable(editable);
                 boolean error = row.errorText != null;
                 box.setTextColor(error ? 0xFFFFABA9 : 0xFFFFFFFF);
             }
         }
+    }
+
+    /** 定位输入框：文字绘制位置垂直居中，鼠标命中范围保持输入框内缩区域 */
+    private void placeInputBox(ServerInputBox box, RowLayout row, int rowTop) {
+        int inputY = rowTop + row.inputY;
+        box.setX(row.inputTextBoxX);
+        box.setY(rowTop + row.inputTextBoxY);
+        box.setWidth(row.inputTextBoxW);
+        box.setHitBounds(inputY + 2, row.inputH - 4);
     }
 
     private void syncBoxFocus() {
@@ -1659,11 +1666,9 @@ public final class ServerSettingsPanel {
         if (editable) {
             graphics.fill(inputX + 2, inputY + 2, inputX + inputW - 2, inputY + 3, 0xFF10101B);
         }
-        EditBox box = boxes[id];
+        ServerInputBox box = boxes[id];
         if (box != null) {
-            box.setX(row.inputTextBoxX);
-            box.setY(inputY + (CTRL_HEIGHT - font.lineHeight) / 2);
-            box.setWidth(row.inputTextBoxW);
+            placeInputBox(box, row, rowTop);
             box.setTextColor(error ? 0xFFFFABA9 : 0xFFFFFFFF);
             box.setTextColorUneditable(0xFF9999AD);
             box.render(graphics, editable ? mouseX : -10000, editable ? mouseY : -10000, 0.0F);
@@ -1830,6 +1835,31 @@ public final class ServerSettingsPanel {
         Component text;
         int color;
         RowLayout row;
+    }
+
+    /**
+     * 服务端设置输入框：文字从框自身 Y 起绘制，原版点击判定也直接使用该坐标。
+     * 文字垂直居中会让框体 Y 下移，因此把鼠标命中范围单独保存，避免上方区域失去定位能力。
+     */
+    private static final class ServerInputBox extends EditBox {
+        private int hitY = -1000;
+        private int hitHeight;
+
+        ServerInputBox(Font font) {
+            super(font, 0, -1000, 10, 16, Component.empty());
+        }
+
+        void setHitBounds(int hitY, int hitHeight) {
+            this.hitY = hitY;
+            this.hitHeight = Math.max(0, hitHeight);
+        }
+
+        @Override
+        protected boolean clicked(double mouseX, double mouseY) {
+            return this.active && this.visible
+                    && mouseX >= getX() && mouseX < getX() + getWidth()
+                    && mouseY >= hitY && mouseY < hitY + hitHeight;
+        }
     }
 
     private static final class RowLayout {

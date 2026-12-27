@@ -49,6 +49,8 @@ final class SetupUi {
     static final int C_TOOLTIP_TEXT = 0xFFEEE9F8;
 
     static final int TOOLTIP_MAX_WIDTH = 190;
+    /** 浮层提示的独立 Z 层：高于页面内容的 0，低于原版 tooltip 的 400 */
+    static final float TOOLTIP_Z = 350.0F;
 
     private SetupUi() {
     }
@@ -529,8 +531,9 @@ final class SetupUi {
         left = Math.min(Math.max(4, left), Math.max(4, screenWidth - boxW - 4));
         top = Math.min(Math.max(4, top), Math.max(4, screenHeight - boxH - 4));
 
-        // 先刷新页面已提交的绘制批次，避免页面文字与提示共用批次时压在提示背景上
-        graphics.flush();
+        // 提示与页面文字同层时会被带阴影偏移的正文挡住，整体抬到独立 Z 层后恢复
+        graphics.pose().pushPose();
+        graphics.pose().translate(0.0F, 0.0F, TOOLTIP_Z);
         graphics.fill(left - 1, top - 1, left + boxW + 1, top + boxH + 1, 0xFF0C0813);
         graphics.fill(left, top, left + boxW, top + boxH, C_TOOLTIP_BG);
         drawBorder(graphics, left, top, boxW, boxH, C_TOOLTIP_BORDER);
@@ -539,6 +542,7 @@ final class SetupUi {
             graphics.drawString(font, seq, left + paddingX, lineY, C_TOOLTIP_TEXT, true);
             lineY += lineHeight;
         }
+        graphics.pose().popPose();
         return true;
     }
 
