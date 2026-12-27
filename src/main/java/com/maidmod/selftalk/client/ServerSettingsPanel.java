@@ -131,6 +131,8 @@ public final class ServerSettingsPanel {
     // ===== 输入与焦点 =====
     private String focusedKey;
     private final EditBox[] boxes = new EditBox[ServerSetting.COUNT];
+    /** ID 0 是布尔开关没有输入框，不能用 boxes[0] 判断是否已创建 */
+    private boolean boxesReady;
     private boolean suppressBoxEdit;
     private int draggingSliderId = -1;
 
@@ -238,7 +240,7 @@ public final class ServerSettingsPanel {
     }
 
     private void clearAllBoxes() {
-        if (boxes[0] == null) {
+        if (!boxesReady) {
             return;
         }
         suppressBoxEdit = true;
@@ -413,6 +415,11 @@ public final class ServerSettingsPanel {
 
     boolean isAwaiting() {
         return awaitingResponse;
+    }
+
+    /** 已提交通知保存，或保存超时后的补查仍在等待：期间禁止离开页面 */
+    boolean isSaveInFlight() {
+        return pendingSet || reconcileOnly;
     }
 
     boolean isSaveUnconfirmed() {
@@ -778,9 +785,10 @@ public final class ServerSettingsPanel {
     }
 
     private void ensureBoxes() {
-        if (boxes[0] != null) {
+        if (boxesReady) {
             return;
         }
+        boxesReady = true;
         for (ServerSetting setting : ServerSetting.values()) {
             if (setting.type() == ServerSetting.Type.BOOLEAN) {
                 continue;
@@ -828,7 +836,7 @@ public final class ServerSettingsPanel {
     }
 
     private void syncBoxFocus() {
-        if (boxes[0] == null) {
+        if (!boxesReady) {
             return;
         }
         for (ServerSetting setting : ServerSetting.values()) {
@@ -1004,10 +1012,7 @@ public final class ServerSettingsPanel {
         if (parsed == null) {
             return false;
         }
-        if (setting.type() == ServerSetting.Type.DOUBLE) {
-            return Double.compare(((Number) parsed).doubleValue(), ((Number) def).doubleValue()) == 0;
-        }
-        return parsed.equals(def);
+        return ServerSettingsDraft.valuesEqual(setting, parsed, def);
     }
 
     private boolean canEditControl() {
@@ -1106,7 +1111,7 @@ public final class ServerSettingsPanel {
     void clearFocus() {
         focusedKey = null;
         draggingSliderId = -1;
-        if (boxes[0] != null) {
+        if (boxesReady) {
             for (ServerSetting setting : ServerSetting.values()) {
                 if (setting.type() != ServerSetting.Type.BOOLEAN) {
                     boxes[setting.id()].setFocused(false);
