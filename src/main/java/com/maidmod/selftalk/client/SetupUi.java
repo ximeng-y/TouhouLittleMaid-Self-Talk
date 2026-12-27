@@ -529,6 +529,8 @@ final class SetupUi {
         left = Math.min(Math.max(4, left), Math.max(4, screenWidth - boxW - 4));
         top = Math.min(Math.max(4, top), Math.max(4, screenHeight - boxH - 4));
 
+        // 先刷新页面已提交的绘制批次，避免页面文字与提示共用批次时压在提示背景上
+        graphics.flush();
         graphics.fill(left - 1, top - 1, left + boxW + 1, top + boxH + 1, 0xFF0C0813);
         graphics.fill(left, top, left + boxW, top + boxH, C_TOOLTIP_BG);
         drawBorder(graphics, left, top, boxW, boxH, C_TOOLTIP_BORDER);
