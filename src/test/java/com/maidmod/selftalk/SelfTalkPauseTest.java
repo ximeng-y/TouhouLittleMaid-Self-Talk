@@ -30,12 +30,15 @@ public final class SelfTalkPauseTest {
 
     public static void main(String[] args) {
         codecAndDefaults();
+        codecStrictness();
         schemaOptionalFields();
         stateBoundaries();
         tickResumeReset();
         nbtRoundTrip();
         permissionTable();
         dispatchAdapters();
+        sendHintAvailability();
+        toolResultWording();
         System.out.println("SelfTalkPauseTest: all " + checks + " checks passed");
     }
 
@@ -47,6 +50,49 @@ public final class SelfTalkPauseTest {
                 60, false);
         checkArguments("显式 true 与上限值可解码", decode("{\"duration_seconds\":1200,\"allow_non_owner_interrupt\":true}"),
                 1200, true);
+    }
+
+    private static void codecStrictness() {
+        checkDecodeError("字符串时长按类型错误拒绝", "{\"duration_seconds\":\"30\"}");
+        checkDecodeError("字符串布尔按类型错误拒绝", "{\"allow_non_owner_interrupt\":\"false\"}");
+        checkDecodeError("数字布尔按类型错误拒绝", "{\"allow_non_owner_interrupt\":0}");
+        checkDecodeError("布尔时长按类型错误拒绝", "{\"duration_seconds\":true}");
+        checkDecodeError("小数时长按类型错误拒绝", "{\"duration_seconds\":30.5}");
+        checkDecodeError("显式 null 时长按类型错误拒绝", "{\"duration_seconds\":null}");
+        checkDecodeError("显式 null 布尔按类型错误拒绝", "{\"allow_non_owner_interrupt\":null}");
+        checkDecodeError("非对象参数按类型错误拒绝", "[]");
+
+        PauseSelfTalkArguments huge = decode("{\"duration_seconds\":4294967396}");
+        MaidSelfTalkPauseState hugeState = new MaidSelfTalkPauseState();
+        MaidSelfTalkPauseState.PauseResult hugeResult =
+                hugeState.pause(huge.durationSeconds(), huge.allowNonOwnerInterrupt());
+        check("超大时长不回绕为 100 秒而按上限夹紧", huge.durationSeconds() == Integer.MAX_VALUE
+                && hugeResult.accepted() && hugeResult.clamped()
+                && hugeResult.effectiveSeconds() == 1200 && hugeState.remainingPauseTicks() == 24000);
+
+        PauseSelfTalkArguments hugeNegative = decode("{\"duration_seconds\":-4294967396}");
+        MaidSelfTalkPauseState negativeState = new MaidSelfTalkPauseState();
+        check("超大负时长饱和后仍按低于下限拒绝",
+                hugeNegative.durationSeconds() == Integer.MIN_VALUE
+                        && !negativeState.pause(hugeNegative.durationSeconds(),
+                                hugeNegative.allowNonOwnerInterrupt()).accepted()
+                        && !negativeState.isPaused());
+
+        MaidSelfTalkPauseState kept = new MaidSelfTalkPauseState();
+        kept.pause(600, false);
+        var bad = PauseSelfTalkArguments.codec().parse(JsonOps.INSTANCE, JsonParser.parseString(
+                "{\"duration_seconds\":\"30\",\"allow_non_owner_interrupt\":\"false\"}"));
+        check("错误参数无结果也不产生部分结果，原暂停状态不受影响",
+                bad.result().isEmpty() && bad.resultOrPartial(ignored -> { }).isEmpty()
+                        && kept.isPaused() && kept.remainingPauseTicks() == 12000
+                        && !kept.allowNonOwnerInterrupt());
+    }
+
+    private static void checkDecodeError(String name, String json) {
+        var result = PauseSelfTalkArguments.codec().parse(JsonOps.INSTANCE, JsonParser.parseString(json));
+        check(name, result.result().isEmpty()
+                && result.resultOrPartial(ignored -> { }).isEmpty()
+                && result.error().isPresent());
     }
 
     private static void schemaOptionalFields() {
@@ -278,6 +324,29 @@ public final class SelfTalkPauseTest {
         });
         check("成功暂停清空旧队列并每个非零链只释放一次",
                 oldQueue.isEmpty() && released.equals(List.of(9L, 10L)));
+    }
+
+    private static void sendHintAvailability() {
+        String withoutTool = MaidSelfTalkPause.buildSendHint(false);
+        String withTool = MaidSelfTalkPause.buildSendHint(true);
+        check("未携带恢复工具时保留暂停说明但不要求调用工具",
+                withoutTool.contains("This reply does not end the pause.")
+                        && !withoutTool.contains("resume_self_talk"));
+        check("携带恢复工具时追加调用指引",
+                withTool.contains("This reply does not end the pause.")
+                        && withTool.contains("Call resume_self_talk"));
+    }
+
+    private static void toolResultWording() {
+        String normal = PauseSelfTalkTool.resultText(
+                new MaidSelfTalkPauseState.PauseResult(true, false, false, 300), true);
+        check("工具回包不把自话或互聊引向玩家",
+                normal.contains("Continue the current conversation or monologue in character.")
+                        && !normal.contains("player"));
+        String clamped = PauseSelfTalkTool.resultText(
+                new MaidSelfTalkPauseState.PauseResult(true, false, true, 1200), true);
+        check("夹紧分支只要求任何回复都不提上限",
+                clamped.contains("in any reply") && !clamped.contains("to the player"));
     }
 
     private static PauseSelfTalkArguments decode(String json) {

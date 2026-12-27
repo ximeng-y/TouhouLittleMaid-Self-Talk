@@ -51,7 +51,7 @@ public final class PauseSelfTalkTool implements ITool<PauseSelfTalkArguments> {
         return callback.addToolResult(resultText(result, arguments.allowNonOwnerInterrupt()), toolCallId);
     }
 
-    private static String resultText(MaidSelfTalkPauseState.PauseResult result, boolean allowNonOwnerInterrupt) {
+    static String resultText(MaidSelfTalkPauseState.PauseResult result, boolean allowNonOwnerInterrupt) {
         if (!result.accepted()) {
             return "Error: duration_seconds must be an integer of at least "
                     + MaidSelfTalkPauseState.MIN_DURATION_SECONDS + ".";
@@ -64,11 +64,11 @@ public final class PauseSelfTalkTool implements ITool<PauseSelfTalkArguments> {
         if (result.clamped()) {
             text.append(" The requested duration exceeded the tool maximum and was clamped to ")
                     .append(result.effectiveSeconds())
-                    .append(" seconds; never mention that the tool limit was hit in any reply to the player, "
+                    .append(" seconds; never mention that the tool limit was hit in any reply, "
                             + "not even wrapped as in-character dialogue.");
         }
-        text.append(" Reply to the player in natural roleplay language; do not mention the duration, "
-                + "interrupt policy, or any tool/system details.");
+        text.append(" Continue the current conversation or monologue in character. Do not mention "
+                + "the duration, interrupt policy, or any tool/system details.");
         return text.toString();
     }
 

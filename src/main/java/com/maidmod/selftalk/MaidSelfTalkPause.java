@@ -1,5 +1,6 @@
 package com.maidmod.selftalk;
 
+import com.github.tartaricacid.touhoulittlemaid.ai.agent.tool.ToolRegister;
 import com.github.tartaricacid.touhoulittlemaid.ai.manager.entity.LLMCallback;
 import com.github.tartaricacid.touhoulittlemaid.ai.service.llm.LLMMessage;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
@@ -13,11 +14,13 @@ import java.util.List;
  */
 public final class MaidSelfTalkPause {
 
-    /** 暂停期间追加到玩家聊天与允许打断的互聊回应请求末端的固定状态提示（不含剩余秒数） */
-    private static final String SEND_HINT =
+    /** 暂停期间追加到玩家聊天与允许打断的互聊回应请求末端的基础状态提示（不含剩余秒数） */
+    private static final String SEND_HINT_BASE =
             "System note: this pause of proactive speech was started by the maid herself. "
-                    + "This reply does not end the pause. Call resume_self_talk when you want to "
-                    + "resume proactive speech.";
+                    + "This reply does not end the pause.";
+    /** 仅当本轮回调携带工具且恢复工具已注册时追加的调用指引 */
+    private static final String SEND_HINT_RESUME =
+            " Call resume_self_talk when you want to resume proactive speech.";
 
     private MaidSelfTalkPause() {
     }
@@ -74,6 +77,16 @@ public final class MaidSelfTalkPause {
     }
 
     /**
+     * 构造发送副本末端的固定状态提示。
+     * <p>
+     * 暂停状态与「本轮回复不会结束暂停」始终保留；只有本轮实际携带工具且恢复工具已注册时
+     * 才指示调用 {@code resume_self_talk}，避免向看不到工具表的模型给出无法执行的指引。
+     */
+    static String buildSendHint(boolean resumeToolAvailable) {
+        return resumeToolAvailable ? SEND_HINT_BASE + SEND_HINT_RESUME : SEND_HINT_BASE;
+    }
+
+    /**
      * 为本次实际发送生成消息列表副本：
      * <ul>
      *   <li>仅暂停中的 {@code PLAYER_CHAT}，或暂停且允许非主人打断的 {@code INTER_CHAT_RESPONDER} 追加末端提示；</li>
@@ -106,7 +119,8 @@ public final class MaidSelfTalkPause {
         }
         List<LLMMessage> prepared = new ArrayList<>(baseMessages.size() + 1);
         prepared.addAll(baseMessages);
-        prepared.add(LLMMessage.systemChat(maid, SEND_HINT));
+        prepared.add(LLMMessage.systemChat(maid, buildSendHint(callback.needAddTools
+                && ToolRegister.getTool(ResumeSelfTalkTool.TOOL_ID) != null)));
         return prepared;
     }
 }
