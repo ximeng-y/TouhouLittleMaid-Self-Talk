@@ -180,6 +180,8 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     private int navH;
     private int navTitleH;
     private int navScroll;
+    /** 当前布局下分类导航可滚动的最大偏移（正数，实际偏移取负） */
+    private int navMaxScroll;
     /** 仅在切换分类、外部切换或缩放后按需把选中项滚入视野，避免抵消手动滚动 */
     private boolean navEnsurePending;
     private int viewX;
@@ -387,7 +389,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         infoActive = false;
     }
 
-    /** 回到玩家页重查五组，只释放已无本地未提交编辑的字段守卫 */
+    /** 回到玩家页重查五组，释放旧守卫并作废重查前的刷新预期 */
     private void requeryPlayerSettings() {
         if (!connected() || maid == null) {
             return;
@@ -401,11 +403,15 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         }
         dirtyOverride = false;
         // 玩家开关没有回包确认；回到玩家页重查时清掉旧守卫，让新快照纠正被拒的本地值。
-        // 重查后若再做新编辑会重新置脏，迟到的旧响应仍不会覆盖新编辑。
+        // 重查后若再做新编辑会重新置脏；旧刷新预期也清掉，迟到的旧响应不能覆盖新编辑。
         dirtySelf = false;
         dirtyInter = false;
         dirtySleep = false;
         dirtyTool = false;
+        refreshSelfExpected = false;
+        refreshInterExpected = false;
+        refreshSleepExpected = false;
+        refreshToolExpected = false;
         sendAllPlayerRequests();
         playerRetryTicks = 0;
     }
@@ -997,6 +1003,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         int count = keys.size();
         int[] starts = new int[count];
         int[] sizes = new int[count];
+        int contentEnd = 0;
         if (narrow) {
             int x = 4;
             int h = 20;
@@ -1007,9 +1014,10 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                 starts[i] = total;
                 sizes[i] = w;
                 total += w + 3;
+                contentEnd = starts[i] + sizes[i];
             }
-            int viewport = navW;
-            int maxScroll = Math.max(0, total - viewport);
+            // 条目相对 navX 的位置为 4 + start + navScroll，可见范围 [navX, navX + navW]
+            int maxScroll = Math.max(0, contentEnd + 4 - navW);
             if (navEnsurePending) {
                 int sel = keys.indexOf(selectedKey);
                 if (sel >= 0) {
@@ -1017,12 +1025,13 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                     int e = s + sizes[sel];
                     if (s + navScroll < 0) {
                         navScroll = -s;
-                    } else if (e + navScroll > viewport) {
-                        navScroll = viewport - e;
+                    } else if (e + navScroll > navW - 4) {
+                        navScroll = navW - 4 - e;
                     }
                 }
             }
             navScroll = Math.max(-maxScroll, Math.min(0, navScroll));
+            this.navMaxScroll = maxScroll;
             for (int i = 0; i < count; i++) {
                 int sx = navX + 4 + starts[i] + navScroll;
                 Rect rect = new Rect(sx, y, sizes[i], h);
@@ -1040,22 +1049,24 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                 starts[i] = total;
                 sizes[i] = h;
                 total += h + gap;
+                contentEnd = starts[i] + sizes[i];
             }
-            int viewport = Math.max(1, navH);
-            int maxScroll = Math.max(0, total - viewport);
+            // 条目相对 navY 的位置为 start + navScroll，可见范围 [navY + navTitleH, navY + navH]
+            int maxScroll = Math.max(0, contentEnd - navH);
             if (navEnsurePending) {
                 int sel = keys.indexOf(selectedKey);
                 if (sel >= 0) {
                     int s = starts[sel];
                     int e = s + sizes[sel];
-                    if (s + navScroll < 0) {
-                        navScroll = -s;
-                    } else if (e + navScroll > viewport) {
-                        navScroll = viewport - e;
+                    if (s + navScroll < navTitleH) {
+                        navScroll = navTitleH - s;
+                    } else if (e + navScroll > navH) {
+                        navScroll = navH - e;
                     }
                 }
             }
             navScroll = Math.max(-maxScroll, Math.min(0, navScroll));
+            this.navMaxScroll = maxScroll;
             for (int i = 0; i < count; i++) {
                 int sy = navY + starts[i] + navScroll;
                 Rect rect = new Rect(x, sy, w, h);
@@ -1083,7 +1094,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         int dy = 0;
         if (narrow) {
             int left = navX + 4;
-            int right = left + navW;
+            int right = navX + navW;
             if (target.rect().x < left) {
                 dx = left - target.rect().x;
             } else if (target.rect().x + target.rect().w > right) {
@@ -1906,6 +1917,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         clearAllFocus();
         requeryPlayerSettings();
         enterPlayerCategorySessions(playerCategory);
+        ensureNavSelectedVisible();
     }
 
     private void contentScrollReset() {
@@ -2208,6 +2220,8 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                 if (!serverPanel.hasFocus()) {
                     focusedKey = null;
                 }
+            } else if (closeRect.contains(mouseX, mouseY)) {
+                requestClose();
             }
             return true;
         }
@@ -2550,16 +2564,11 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                 layoutNav();
                 return true;
             }
-            if (navItems.size() > 0) {
-                int totalBottom = navItems.get(navItems.size() - 1).rect().y + navItems.get(navItems.size() - 1).rect().h;
-                int totalTop = navItems.get(0).rect().y;
-                int contentH = totalBottom - (navY + navTitleH);
-                if (contentH > navH) {
-                    int steps = (int) Math.signum(scrollY);
-                    navScroll += steps * 24;
-                    navScroll = clampNavScrollForCurrent();
-                    layoutNav();
-                }
+            if (navMaxScroll > 0) {
+                int steps = (int) Math.signum(scrollY);
+                navScroll += steps * 24;
+                navScroll = clampNavScrollForCurrent();
+                layoutNav();
             }
             return true;
         }
@@ -2606,22 +2615,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     }
 
     private int clampNavScrollForCurrent() {
-        int maxScroll = 0;
-        if (narrow) {
-            int total = 8;
-            for (NavItem item : navItems) {
-                total += item.rect().w + 3;
-            }
-            maxScroll = Math.max(0, total - navW);
-            return Math.max(-maxScroll, Math.min(0, navScroll));
-        }
-        int total = navTitleH;
-        for (int i = 0; i < navItems.size(); i++) {
-            total += 22 + (i > 0 ? 2 : 0);
-        }
-        maxScroll = Math.max(0, total - navH);
-        // navScroll 为正表示画面上移；layoutNav 中 sy = navY + start + navScroll
-        return Math.max(-maxScroll, Math.min(0, navScroll));
+        return Math.max(-navMaxScroll, Math.min(0, navScroll));
     }
 
     private boolean promptBoxScrollable(MultiLineEditBox box) {

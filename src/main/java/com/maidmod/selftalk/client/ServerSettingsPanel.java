@@ -788,7 +788,6 @@ public final class ServerSettingsPanel {
         if (boxesReady) {
             return;
         }
-        boxesReady = true;
         for (ServerSetting setting : ServerSetting.values()) {
             if (setting.type() == ServerSetting.Type.BOOLEAN) {
                 continue;
@@ -809,6 +808,7 @@ public final class ServerSettingsPanel {
             });
             boxes[id] = box;
         }
+        boxesReady = true;
     }
 
     private void syncBoxPositions() {
