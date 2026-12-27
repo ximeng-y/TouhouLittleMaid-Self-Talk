@@ -13,6 +13,7 @@ import com.maidmod.selftalk.MaidSelfTalkMod;
 import com.maidmod.selftalk.PlayerSettingsStore;
 import com.maidmod.selftalk.PrebuiltReuseParameters;
 import com.maidmod.selftalk.SelfTalkAttachments;
+import com.maidmod.selftalk.ServerSettingsService;
 import com.maidmod.selftalk.client.MaidPersonaSplitClient;
 import com.maidmod.selftalk.client.SelfTalkPlayerSettingsClient;
 import com.maidmod.selftalk.persona.PersonaSplitService;
@@ -66,8 +67,10 @@ public final class SelfTalkPackets {
         // Response 新增 prebuiltAudioEnabled 布尔字段；
         // v17：自定义 Prompt 存储上限 500 → 2048、流上限 600 → 2200；结构化人设由「四栏合计 4096」
         // 改为「每栏各自 4096」，单栏流上限不变，保存校验改为逐栏；
-        // 同样不做向后兼容：NeoForge 按版本串强制协商，不匹配版本互相拒绝进服，升级需客户端与服务端同步
-        PayloadRegistrar registrar = event.registrar(MaidSelfTalkMod.MODID).versioned("17");
+        // 同样不做向后兼容：NeoForge 按版本串强制协商，不匹配版本互相拒绝进服，升级需客户端与服务端同步；
+        // v18：新增服务器设置整页三包（C2S Request/Set + S2C Response，49 项固定顺序），
+        // 预制复用 Set 撤下 8~11 管理员操作码（管理员写入改由服务器设置 Set 统一提交）
+        PayloadRegistrar registrar = event.registrar(MaidSelfTalkMod.MODID).versioned("18");
         registrar.playToServer(SelfTalkConfigRequestPayload.TYPE, SelfTalkConfigRequestPayload.STREAM_CODEC,
                 SelfTalkPackets::handleConfigRequest);
         registrar.playToServer(SelfTalkConfigSetPayload.TYPE, SelfTalkConfigSetPayload.STREAM_CODEC,
@@ -127,6 +130,12 @@ public final class SelfTalkPackets {
                 SelfTalkPackets::handleReuseConfigSet);
         registrar.playToClient(ReuseConfigResponsePayload.TYPE, ReuseConfigResponsePayload.STREAM_CODEC,
                 SelfTalkPackets::handleReuseConfigResponse);
+        registrar.playToServer(ServerSettingsRequestPayload.TYPE, ServerSettingsRequestPayload.STREAM_CODEC,
+                SelfTalkPackets::handleServerSettingsRequest);
+        registrar.playToServer(ServerSettingsSetPayload.TYPE, ServerSettingsSetPayload.STREAM_CODEC,
+                SelfTalkPackets::handleServerSettingsSet);
+        registrar.playToClient(ServerSettingsResponsePayload.TYPE, ServerSettingsResponsePayload.STREAM_CODEC,
+                SelfTalkPackets::handleServerSettingsResponse);
     }
 
     /** 服务端：响应玩家的自话设置查询（全局值 + 请求女仆的单只有效值；1.1.2 起读世界存档、离线亦可查） */
@@ -677,7 +686,7 @@ public final class SelfTalkPackets {
     }
 
     /**
-     * 服务端：保存预制复用设置（绝对操作码，纵深防御，不信任客户端）。
+     * 服务端：保存预制复用设置（绝对操作码 0~7，纵深防御，不信任客户端）。
      * <p>
      * 管理员禁用时<b>不改写任何已存偏好</b>（防「预埋等开闸」），仍回权威快照让界面
      * 显示原偏好与关闸状态。全局操作（0/1）要求女仆维度为空，单只操作（2/3/4）要求
@@ -686,6 +695,9 @@ public final class SelfTalkPackets {
      * 归属校验失败、容量已满、非法操作码这三种「形状合法但未写入」的情况<b>照常回权威快照</b>：
      * 它们都<b>不触碰任何已存偏好</b>，而界面停在「同步中」比收到一份没改过的快照更糟——
      * 客户端也无从区分丢包与拒绝。新增覆盖条目前校验容量上限；删除条目（恢复继承）不计数。
+     * <p>
+     * 旧 8~11 管理员操作码已在 v18 撤下：管理员改为经服务器设置整页 Set 一次提交，
+     * 旧操作码既不写任何字段也不报错，照常回当前权威快照。
      */
     private static void handleReuseConfigSet(ReuseConfigSetPayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
@@ -723,71 +735,46 @@ public final class SelfTalkPackets {
                     PlayerSettingsStore.setPrebuiltReuseMaidOverride(
                             serverPlayer.server, serverPlayer.getUUID(), maidUuid, override);
                 }
-            } else {
-                // issue #108：参数操作均为单字段绝对目标值；形状先校验，再动任何字段
+            } else if (opcode == ReuseConfigSetPayload.OP_FOLLOW_SERVER) {
+                int value = payload.value();
+                if (maidUuid != null || (value != 0 && value != 1)) {
+                    return;
+                }
+                // 原总闸关闭时玩家设置一律不可写；未开放个人参数时跟随状态无意义
+                if (!Config.PLAYER_OPTION_ENABLED.get()
+                        || !PlayerSettingsStore.arePrebuiltReusePlayerParametersAllowed(serverPlayer.server)) {
+                    return;
+                }
+                PlayerSettingsStore.setPrebuiltReuseFollowingServer(
+                        serverPlayer.server, serverPlayer.getUUID(), value == 1);
+            } else if (opcode == ReuseConfigSetPayload.OP_PLAYER_MIN_ELIGIBLE
+                    || opcode == ReuseConfigSetPayload.OP_PLAYER_HIT_CHANCE) {
                 int value = payload.value();
                 if (maidUuid != null) {
                     return;
                 }
-                if (opcode == ReuseConfigSetPayload.OP_FOLLOW_SERVER) {
-                    if (value != 0 && value != 1) {
-                        return;
-                    }
-                    // 原总闸关闭时玩家设置一律不可写；未开放个人参数时跟随状态无意义
-                    if (!Config.PLAYER_OPTION_ENABLED.get()
-                            || !PlayerSettingsStore.arePrebuiltReusePlayerParametersAllowed(serverPlayer.server)) {
-                        return;
-                    }
-                    PlayerSettingsStore.setPrebuiltReuseFollowingServer(
-                            serverPlayer.server, serverPlayer.getUUID(), value == 1);
-                } else if (opcode == ReuseConfigSetPayload.OP_PLAYER_MIN_ELIGIBLE
-                        || opcode == ReuseConfigSetPayload.OP_PLAYER_HIT_CHANCE) {
-                    boolean validValue = opcode == ReuseConfigSetPayload.OP_PLAYER_MIN_ELIGIBLE
-                            ? PrebuiltReuseParameters.isValidMinEligibleEntries(value)
-                            : PrebuiltReuseParameters.isValidHitChancePercent(value);
-                    if (!validValue) {
-                        return;
-                    }
-                    if (!Config.PLAYER_OPTION_ENABLED.get()
-                            || !PlayerSettingsStore.arePrebuiltReusePlayerParametersAllowed(serverPlayer.server)
-                            || PlayerSettingsStore.isPrebuiltReuseFollowingServer(
-                                    serverPlayer.server, serverPlayer.getUUID())) {
-                        // 数值写入本身不得隐式取消跟随
-                        return;
-                    }
-                    if (opcode == ReuseConfigSetPayload.OP_PLAYER_MIN_ELIGIBLE) {
-                        PlayerSettingsStore.setPrebuiltReusePlayerMinEligible(
-                                serverPlayer.server, serverPlayer.getUUID(), value);
-                    } else {
-                        PlayerSettingsStore.setPrebuiltReusePlayerHitChance(
-                                serverPlayer.server, serverPlayer.getUUID(), value);
-                    }
-                } else if (opcode == ReuseConfigSetPayload.OP_SERVER_MIN_ELIGIBLE
-                        || opcode == ReuseConfigSetPayload.OP_SERVER_HIT_CHANCE
-                        || opcode == ReuseConfigSetPayload.OP_PLAYER_PARAMETERS_ALLOWED
-                        || opcode == ReuseConfigSetPayload.OP_PREBUILT_AUDIO) {
-                    // 管理员身份每次重新判定：不信任客户端快照或界面状态
-                    if (!PlayerSettingsStore.isPrebuiltReuseAdmin(serverPlayer)) {
-                        return;
-                    }
-                    if (opcode == ReuseConfigSetPayload.OP_SERVER_MIN_ELIGIBLE) {
-                        if (PrebuiltReuseParameters.isValidMinEligibleEntries(value)) {
-                            PlayerSettingsStore.setPrebuiltReuseServerMinEligible(serverPlayer.server, value);
-                        }
-                    } else if (opcode == ReuseConfigSetPayload.OP_SERVER_HIT_CHANCE) {
-                        if (PrebuiltReuseParameters.isValidHitChancePercent(value)) {
-                            PlayerSettingsStore.setPrebuiltReuseServerHitChance(serverPlayer.server, value);
-                        }
-                    } else if (opcode == ReuseConfigSetPayload.OP_PLAYER_PARAMETERS_ALLOWED) {
-                        if (value == 0 || value == 1) {
-                            PlayerSettingsStore.setPrebuiltReusePlayerParametersAllowed(
-                                    serverPlayer.server, value == 1);
-                        }
-                    } else if (value == 0 || value == 1) {
-                        PlayerSettingsStore.setPrebuiltAudioEnabled(serverPlayer.server, value == 1);
-                    }
+                boolean validValue = opcode == ReuseConfigSetPayload.OP_PLAYER_MIN_ELIGIBLE
+                        ? PrebuiltReuseParameters.isValidMinEligibleEntries(value)
+                        : PrebuiltReuseParameters.isValidHitChancePercent(value);
+                if (!validValue) {
+                    return;
+                }
+                if (!Config.PLAYER_OPTION_ENABLED.get()
+                        || !PlayerSettingsStore.arePrebuiltReusePlayerParametersAllowed(serverPlayer.server)
+                        || PlayerSettingsStore.isPrebuiltReuseFollowingServer(
+                                serverPlayer.server, serverPlayer.getUUID())) {
+                    // 数值写入本身不得隐式取消跟随
+                    return;
+                }
+                if (opcode == ReuseConfigSetPayload.OP_PLAYER_MIN_ELIGIBLE) {
+                    PlayerSettingsStore.setPrebuiltReusePlayerMinEligible(
+                            serverPlayer.server, serverPlayer.getUUID(), value);
+                } else {
+                    PlayerSettingsStore.setPrebuiltReusePlayerHitChance(
+                            serverPlayer.server, serverPlayer.getUUID(), value);
                 }
             }
+            // 旧 8~11 管理员操作码已在 v18 撤下：仅服务器设置整页 Set 可写，旧操作码直接忽略且照常回快照
             // 非法操作码 / 被拒绝的请求同样回权威快照，防客户端同步悬挂
             context.reply(ReuseConfigResponsePayload.snapshot(
                     serverPlayer, payload.sessionId(), payload.seq(), payload.maidUuid()));
@@ -818,5 +805,38 @@ public final class SelfTalkPackets {
     /** 客户端：收到预制复用设置响应（会话/序号校验在客户端浮层内完成） */
     private static void handleReuseConfigResponse(ReuseConfigResponsePayload payload, IPayloadContext context) {
         context.enqueueWork(() -> SelfTalkPlayerSettingsClient.onReuseConfigResponse(payload));
+    }
+
+    /** 服务端：响应服务器设置的完整快照查询 */
+    private static void handleServerSettingsRequest(ServerSettingsRequestPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            Player player = context.player();
+            if (player instanceof ServerPlayer serverPlayer && payload.isValid()
+                    && allowConfigPacket(serverPlayer.getUUID())) {
+                context.reply(ServerSettingsResponsePayload.snapshot(
+                        serverPlayer, payload.getSessionId(), payload.getSeq(),
+                        ServerSettingsService.RESULT_OK_QUERY));
+            }
+        });
+    }
+
+    /** 服务端：整页保存服务器设置（只接收变化字段的绝对目标值，结构非法整包丢弃） */
+    private static void handleServerSettingsSet(ServerSettingsSetPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            Player player = context.player();
+            if (!(player instanceof ServerPlayer serverPlayer) || !payload.isValid()
+                    || !allowConfigPacket(serverPlayer.getUUID())) {
+                return;
+            }
+            int result = ServerSettingsService.save(serverPlayer, payload.getTargets());
+            context.reply(ServerSettingsResponsePayload.snapshot(
+                    serverPlayer, payload.getSessionId(), payload.getSeq(), result));
+        });
+    }
+
+    /** 客户端：收到服务器设置快照与保存结果 */
+    private static void handleServerSettingsResponse(ServerSettingsResponsePayload payload,
+                                                     IPayloadContext context) {
+        context.enqueueWork(() -> SelfTalkPlayerSettingsClient.onServerSettingsResponse(payload));
     }
 }

@@ -9,10 +9,8 @@ import net.neoforged.api.distmarker.OnlyIn;
 import java.util.function.BiConsumer;
 
 /**
- * 可选设置导航桥（仅客户端）：供 AgentTweaks 等外部模组以反射方式接入女仆设置界面。
- * <p>
- * 本类只暴露固定公开静态方法，不引用任何外部模组类型；未注册 opener 时保持 SelfTalk
- * 独立打开行为（💬 按钮直接打开本模组设置界面），不要求外部模组存在。
+ * 可选设置导航桥（仅客户端）：供 AgentTweaks 等外部模组以反射方式接入。
+ * 公开方法与 Forge 线保持一致，不引用外部集成模组的类型。
  */
 @OnlyIn(Dist.CLIENT)
 public final class SelfTalkSettingsBridge {
@@ -34,9 +32,8 @@ public final class SelfTalkSettingsBridge {
     }
 
     /**
-     * 离开设置页前的导航协商：若当前是本模组设置界面且环境浮层打开，返回 false
-     * （不保存、不切页，防止浮层输入状态带出）；否则保存 Prompt 编辑并清除焦点后返回 true；
-     * 非本模组界面直接返回 true。
+     * 设置页存在未处理的改动或确认框时拒绝导航；否则结算玩家编辑并清焦点。
+     * 非本模组设置页直接允许导航。
      */
     public static boolean prepareForNavigation(Screen screen) {
         if (screen instanceof SelfTalkPlayerSettingsScreen selfTalkScreen) {

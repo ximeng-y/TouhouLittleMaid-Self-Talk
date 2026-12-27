@@ -8,6 +8,7 @@ import com.maidmod.selftalk.network.InterChatConfigResponsePayload;
 import com.maidmod.selftalk.network.MaidPersonaSaveResponsePayload;
 import com.maidmod.selftalk.network.ReuseConfigResponsePayload;
 import com.maidmod.selftalk.network.SelfTalkConfigResponsePayload;
+import com.maidmod.selftalk.network.ServerSettingsResponsePayload;
 import com.maidmod.selftalk.network.SleepQuietConfigResponsePayload;
 import com.maidmod.selftalk.network.ToolConfigResponsePayload;
 import net.minecraft.client.Minecraft;
@@ -105,6 +106,14 @@ public final class SelfTalkPlayerSettingsClient {
         Minecraft mc = Minecraft.getInstance();
         if (mc.screen instanceof SelfTalkPlayerSettingsScreen screen) {
             screen.applyReuseConfigResponse(payload);
+        }
+    }
+
+    /** 收到服务器设置快照与保存结果后转交设置页（会话与序号校验在页面与服务器设置面板内） */
+    public static void onServerSettingsResponse(ServerSettingsResponsePayload payload) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.screen instanceof SelfTalkPlayerSettingsScreen screen) {
+            screen.applyServerSettingsResponse(payload);
         }
     }
 
