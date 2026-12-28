@@ -105,10 +105,12 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     /** 一组开关已发出未回包的查询条目；回包按序到达，逐条配对后决定本次回包能否覆盖本地状态 */
     private static final class SwitchQuery {
         final boolean refreshMaid;
+        final long sentTick;
         boolean stale;
 
-        SwitchQuery(boolean refreshMaid) {
+        SwitchQuery(boolean refreshMaid, long sentTick) {
             this.refreshMaid = refreshMaid;
+            this.sentTick = sentTick;
         }
     }
 
@@ -165,6 +167,8 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     private final ArrayDeque<SwitchQuery> interQueries = new ArrayDeque<>();
     private final ArrayDeque<SwitchQuery> sleepQueries = new ArrayDeque<>();
     private final ArrayDeque<SwitchQuery> toolQueries = new ArrayDeque<>();
+    /** 开关查询客户端 tick 计数，用于超时清理无回包的条目 */
+    private long switchQueryTick;
     private boolean waitingBubblesEnabled = SelfTalkClientConfig.showAutonomousWaitingBubbles();
     private boolean suspendPromptListener;
 
@@ -399,34 +403,34 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     }
 
     private void sendSelfRequest(boolean refreshMaid) {
-        if (maid == null) {
+        if (maid == null || !connected()) {
             return;
         }
-        selfQueries.add(new SwitchQuery(refreshMaid));
+        selfQueries.add(new SwitchQuery(refreshMaid, switchQueryTick));
         SelfTalkPackets.CHANNEL.sendToServer(new SelfTalkConfigRequestMessage(maid.getUUID()));
     }
 
     private void sendInterRequest(boolean refreshMaid) {
-        if (maid == null) {
+        if (maid == null || !connected()) {
             return;
         }
-        interQueries.add(new SwitchQuery(refreshMaid));
+        interQueries.add(new SwitchQuery(refreshMaid, switchQueryTick));
         SelfTalkPackets.CHANNEL.sendToServer(new InterChatConfigRequestMessage(maid.getUUID()));
     }
 
     private void sendSleepRequest(boolean refreshMaid) {
-        if (maid == null) {
+        if (maid == null || !connected()) {
             return;
         }
-        sleepQueries.add(new SwitchQuery(refreshMaid));
+        sleepQueries.add(new SwitchQuery(refreshMaid, switchQueryTick));
         SelfTalkPackets.CHANNEL.sendToServer(new SleepQuietConfigRequestMessage(maid.getUUID()));
     }
 
     private void sendToolRequest(boolean refreshMaid) {
-        if (maid == null) {
+        if (maid == null || !connected()) {
             return;
         }
-        toolQueries.add(new SwitchQuery(refreshMaid));
+        toolQueries.add(new SwitchQuery(refreshMaid, switchQueryTick));
         SelfTalkPackets.CHANNEL.sendToServer(new ToolConfigRequestMessage(maid.getUUID()));
     }
 
@@ -446,9 +450,55 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         }
     }
 
+    /** 清理队首超过 TIMEOUT_TICKS 仍未回包的条目：被限流丢弃的查询没有回包，避免死条目持续占队首 */
+    private boolean pruneExpiredSwitchQueries(ArrayDeque<SwitchQuery> queries) {
+        boolean pruned = false;
+        while (!queries.isEmpty() && switchQueryTick - queries.peek().sentTick >= TIMEOUT_TICKS) {
+            queries.poll();
+            pruned = true;
+        }
+        return pruned;
+    }
+
+    /**
+     * 在途查询超时后的失效恢复：未加载组只清死条目，由原 playerRetryTicks 缺失重试补查；
+     * 已加载组超时后按组只补查一次（仍需刷新补刷新查询，本地干净补基础查询），不清 dirty 以保留后续单只编辑保护。
+     */
+    private void tickSwitchQueryTimeouts() {
+        switchQueryTick++;
+        if (pruneExpiredSwitchQueries(selfQueries) && selfLoaded) {
+            if (refreshSelfExpected) {
+                sendSelfRequest(true);
+            } else if (!dirtySelf) {
+                sendSelfRequest(false);
+            }
+        }
+        if (pruneExpiredSwitchQueries(interQueries) && interLoaded) {
+            if (refreshInterExpected) {
+                sendInterRequest(true);
+            } else if (!dirtyInter) {
+                sendInterRequest(false);
+            }
+        }
+        if (pruneExpiredSwitchQueries(sleepQueries) && sleepLoaded) {
+            if (refreshSleepExpected) {
+                sendSleepRequest(true);
+            } else if (!dirtySleep) {
+                sendSleepRequest(false);
+            }
+        }
+        if (pruneExpiredSwitchQueries(toolQueries) && toolLoaded) {
+            if (refreshToolExpected) {
+                sendToolRequest(true);
+            } else if (!dirtyTool) {
+                sendToolRequest(false);
+            }
+        }
+    }
+
     /**
      * 同组查询回包按发出顺序到达，优先与队首在途查询配对后决定是否接受本次回包。
-     * 已作废查询的回包不消耗新查询的刷新预期；队列为空时退回原 dirty/预期守卫。
+     * 已作废查询的回包不消耗新查询的刷新预期；无回包的死条目由 tickSwitchQueryTimeouts 超时清出，队列为空时退回原 dirty/预期守卫。
      */
     private static boolean acceptSwitchResponse(ArrayDeque<SwitchQuery> queries, boolean dirty, boolean refreshExpected,
                                                 boolean localGlobal, boolean responseGlobal) {
@@ -849,6 +899,8 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                 }
             }
         }
+
+        tickSwitchQueryTimeouts();
 
         playerRetryTicks++;
         if (playerRetryTicks >= TIMEOUT_TICKS) {
