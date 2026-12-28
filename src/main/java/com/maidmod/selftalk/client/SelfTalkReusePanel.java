@@ -72,7 +72,7 @@ public final class SelfTalkReusePanel {
     private static final int FIELD_CHANCE = 1;
     private final String[] drafts = new String[]{"", ""};
     private final boolean[] dirtyField = new boolean[]{false, false};
-    private final EditBox[] boxes = new EditBox[2];
+    private final SettingsInputBox[] boxes = new SettingsInputBox[2];
     private boolean suppressBoxEdit;
 
     // ===== 布局 =====
@@ -147,7 +147,7 @@ public final class SelfTalkReusePanel {
         this.font = font;
         for (int i = 0; i < 2; i++) {
             final int index = i;
-            EditBox box = new EditBox(font, 0, -1000, 10, 16, Component.empty());
+            SettingsInputBox box = new SettingsInputBox(font);
             box.setBordered(false);
             box.setMaxLength(7);
             box.setTextColor(0xFFFFFFFF);
@@ -530,10 +530,30 @@ public final class SelfTalkReusePanel {
 
     /** 未聚焦控件将光标与选区归到文本开头，重算横向显示起点 */
     private void normalizeBoxViewStart(EditBox box) {
+        boolean previousSuppress = suppressBoxEdit;
         suppressBoxEdit = true;
         box.setCursorPosition(0);
         box.setHighlightPos(0);
-        suppressBoxEdit = false;
+        suppressBoxEdit = previousSuppress;
+    }
+
+    /** 定位预制回复数值框：文字垂直居中，命中区覆盖外框内缩区域 [T+2, T+18) */
+    private void placeFieldBox(int field) {
+        RowGeo rg = fieldGeo[field];
+        SettingsInputBox box = boxes[field];
+        if (rg == null || box == null) {
+            return;
+        }
+        int top = contentToScreenY(rg.inputY);
+        int targetWidth = Math.max(10, rg.inputW - 4);
+        boolean widthChanged = box.getWidth() != targetWidth;
+        box.setX(rg.inputX + 2);
+        box.setY(top + (rg.inputH - font.lineHeight) / 2);
+        box.setWidth(targetWidth);
+        box.setHitBounds(top + 2, Math.max(0, rg.inputH - 4));
+        if (widthChanged && !box.isFocused()) {
+            normalizeBoxViewStart(box);
+        }
     }
 
     private void syncBoxFocus() {
@@ -724,24 +744,17 @@ public final class SelfTalkReusePanel {
         // 同步输入框屏幕位置（内容坐标 → 屏幕）
         for (int i = 0; i < 2; i++) {
             RowGeo rg = fieldGeo[i];
-            EditBox box = boxes[i];
             if (rg == null) {
                 continue;
             }
-            int targetWidth = Math.max(10, rg.inputW - 4);
-            boolean widthChanged = box.getWidth() != targetWidth;
-            box.setX(rg.inputX + 2);
-            box.setY(rg.inputY - scrollOffset + 2);
-            box.setWidth(targetWidth);
+            SettingsInputBox box = boxes[i];
+            placeFieldBox(i);
             box.setVisible(true);
             boolean editable = personalEditable();
             box.setEditable(editable);
             boolean error = rg.errorText != null;
             box.setTextColor(error ? 0xFFFFABA9 : 0xFFFFFFFF);
             box.setTextColorUneditable(0xFF9999AD);
-            if (widthChanged && !box.isFocused()) {
-                normalizeBoxViewStart(box);
-            }
         }
         syncBoxValues();
         syncBoxFocus();
@@ -1288,15 +1301,8 @@ public final class SelfTalkReusePanel {
         if (editable) {
             graphics.fill(rg.inputX + 2, inputY + 2, rg.inputX + rg.inputW - 2, inputY + 3, 0xFF10101B);
         }
-        EditBox box = boxes[field];
-        int targetWidth = Math.max(10, rg.inputW - 4);
-        boolean widthChanged = box.getWidth() != targetWidth;
-        box.setX(rg.inputX + 2);
-        box.setY(inputY + 2);
-        box.setWidth(targetWidth);
-        if (widthChanged && !box.isFocused()) {
-            normalizeBoxViewStart(box);
-        }
+        SettingsInputBox box = boxes[field];
+        placeFieldBox(field);
         box.setTextColor(error ? 0xFFFFABA9 : 0xFFFFFFFF);
         box.setTextColorUneditable(0xFF9999AD);
         box.render(graphics, editable ? mouseX : -10000, editable ? mouseY : -10000, 0.0F);

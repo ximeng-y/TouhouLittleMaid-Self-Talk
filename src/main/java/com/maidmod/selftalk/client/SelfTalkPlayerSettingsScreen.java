@@ -2,6 +2,8 @@ package com.maidmod.selftalk.client;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.maidmod.selftalk.ServerSettingsService;
+import com.maidmod.selftalk.mixin.MultiLineEditBoxAccessor;
+import com.maidmod.selftalk.mixin.MultilineTextFieldAccessor;
 import com.maidmod.selftalk.network.CustomPromptConfigRequestMessage;
 import com.maidmod.selftalk.network.CustomPromptConfigResponseMessage;
 import com.maidmod.selftalk.network.CustomPromptConfigSetMessage;
@@ -27,7 +29,9 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.MultiLineEditBox;
+import net.minecraft.client.gui.components.MultilineTextField;
 import net.minecraft.client.gui.components.Renderable;
+import net.minecraft.client.gui.components.Whence;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
@@ -35,6 +39,7 @@ import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 import org.lwjgl.glfw.GLFW;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -97,13 +102,26 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                            Rect rect) {
     }
 
+    /** 一组开关已发出未回包的查询条目；回包按序到达，逐条配对后决定本次回包能否覆盖本地状态 */
+    private static final class SwitchQuery {
+        final boolean refreshMaid;
+        final long sentTick;
+        boolean stale;
+
+        SwitchQuery(boolean refreshMaid, long sentTick) {
+            this.refreshMaid = refreshMaid;
+            this.sentTick = sentTick;
+        }
+    }
+
     private final EntityMaid maid;
     private final Screen parent;
     private final EnvironmentContextPanel environmentContextPanel;
     private final SelfTalkReusePanel reusePanel;
     private final ServerSettingsPanel serverPanel;
-    private final GuardedMultiLineEditBox globalPromptBox;
-    private final GuardedMultiLineEditBox maidPromptBox;
+    private final Component promptPlaceholder;
+    private GuardedMultiLineEditBox globalPromptBox;
+    private GuardedMultiLineEditBox maidPromptBox;
 
     // ===== 页面状态 =====
     private Side side = Side.PLAYER;
@@ -144,6 +162,23 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     private boolean refreshInterExpected;
     private boolean refreshSleepExpected;
     private boolean refreshToolExpected;
+    /** 超时清理发生在刷新途中后放宽本轮刷新：继续接受全局值匹配的回包并以最后到达为准，直到再次编辑或切换 */
+    private boolean refreshSelfLenient;
+    private boolean refreshInterLenient;
+    private boolean refreshSleepLenient;
+    private boolean refreshToolLenient;
+    /** 本组发生过超时清理后残留迟到回包可能持续打乱队首配对，此后的刷新轮沿用放宽接受 */
+    private boolean refreshSelfDesynced;
+    private boolean refreshInterDesynced;
+    private boolean refreshSleepDesynced;
+    private boolean refreshToolDesynced;
+    /** 各组已发出未回包的查询队列：回包按序与队首配对，避免已作废旧查询消耗新刷新预期 */
+    private final ArrayDeque<SwitchQuery> selfQueries = new ArrayDeque<>();
+    private final ArrayDeque<SwitchQuery> interQueries = new ArrayDeque<>();
+    private final ArrayDeque<SwitchQuery> sleepQueries = new ArrayDeque<>();
+    private final ArrayDeque<SwitchQuery> toolQueries = new ArrayDeque<>();
+    /** 开关查询客户端 tick 计数，用于超时清理无回包的条目 */
+    private long switchQueryTick;
     private boolean waitingBubblesEnabled = SelfTalkClientConfig.showAutonomousWaitingBubbles();
     private boolean suspendPromptListener;
 
@@ -242,11 +277,12 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     private Rect promptScrollThumb = Rect.EMPTY;
     private int promptScroll;
     private int promptMaxScroll;
-    private int promptRowW;
 
     // ===== 滚动条拖动 =====
     private int scrollDragKind; // 0 无，1 聊天设置，2 Prompt
     private int scrollDragGrab;
+    /** 当前由哪只 Prompt 输入框接收本次左键按下（含正文选字与内滚动条） */
+    private GuardedMultiLineEditBox promptDragBox;
 
     // ===== 服务器离开确认框 =====
     private boolean dialogOpen;
@@ -277,21 +313,26 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         this.reusePanel.setMaidNameSupplier(() -> this.maid == null ? "" : this.maid.getName().getString());
         this.reusePanel.setHistoryConfirmedFullSupplier(() -> this.environmentContextPanel.isHistoryConfirmedFull());
         this.serverPanel = new ServerSettingsPanel(font);
-        Component placeholder = Component.translatable(PREFIX + "custom_prompt.placeholder");
-        this.globalPromptBox = new GuardedMultiLineEditBox(font, 0, -2000, 160, PROMPT_BOX_HEIGHT, placeholder);
-        this.globalPromptBox.setCharacterLimit(PROMPT_MAX_LENGTH);
-        this.globalPromptBox.setValueListener(value -> {
-            if (!this.suspendPromptListener) {
-                this.dirtyPromptGlobal = true;
+        this.promptPlaceholder = Component.translatable(PREFIX + "custom_prompt.placeholder");
+        this.globalPromptBox = createPromptBox(true, font, 160);
+        this.maidPromptBox = createPromptBox(false, font, 160);
+    }
+
+    /** 创建一只按指定外宽换行的 Prompt 输入框；显式传入字体，避免构造期 Screen.font 尚未赋值 */
+    private GuardedMultiLineEditBox createPromptBox(boolean global, Font font, int width) {
+        GuardedMultiLineEditBox box = new GuardedMultiLineEditBox(
+                font, 0, -2000, width, PROMPT_BOX_HEIGHT, promptPlaceholder);
+        box.setCharacterLimit(PROMPT_MAX_LENGTH);
+        box.setValueListener(value -> {
+            if (!suspendPromptListener) {
+                if (global) {
+                    dirtyPromptGlobal = true;
+                } else {
+                    dirtyPromptMaid = true;
+                }
             }
         });
-        this.maidPromptBox = new GuardedMultiLineEditBox(font, 0, -2000, 160, PROMPT_BOX_HEIGHT, placeholder);
-        this.maidPromptBox.setCharacterLimit(PROMPT_MAX_LENGTH);
-        this.maidPromptBox.setValueListener(value -> {
-            if (!this.suspendPromptListener) {
-                this.dirtyPromptMaid = true;
-            }
-        });
+        return box;
     }
 
     @Override
@@ -312,6 +353,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         this.font = minecraft.font;
         this.scrollDragKind = 0;
         this.externalMouseDown = false;
+        endPromptDrag();
         ensureNavSelectedVisible();
     }
 
@@ -338,11 +380,11 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         if (maidUuid == null) {
             return;
         }
-        SelfTalkPackets.CHANNEL.sendToServer(new SelfTalkConfigRequestMessage(maidUuid));
-        SelfTalkPackets.CHANNEL.sendToServer(new InterChatConfigRequestMessage(maidUuid));
-        SelfTalkPackets.CHANNEL.sendToServer(new SleepQuietConfigRequestMessage(maidUuid));
+        sendSelfRequest(false);
+        sendInterRequest(false);
+        sendSleepRequest(false);
         SelfTalkPackets.CHANNEL.sendToServer(new CustomPromptConfigRequestMessage(maidUuid));
-        SelfTalkPackets.CHANNEL.sendToServer(new ToolConfigRequestMessage(maidUuid));
+        sendToolRequest(false);
     }
 
     private void sendMissingPlayerRequests() {
@@ -354,20 +396,156 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
             return;
         }
         if (!selfLoaded) {
-            SelfTalkPackets.CHANNEL.sendToServer(new SelfTalkConfigRequestMessage(maidUuid));
+            sendSelfRequest(false);
         }
         if (!interLoaded) {
-            SelfTalkPackets.CHANNEL.sendToServer(new InterChatConfigRequestMessage(maidUuid));
+            sendInterRequest(false);
         }
         if (!sleepLoaded) {
-            SelfTalkPackets.CHANNEL.sendToServer(new SleepQuietConfigRequestMessage(maidUuid));
+            sendSleepRequest(false);
         }
         if (!promptLoaded) {
             SelfTalkPackets.CHANNEL.sendToServer(new CustomPromptConfigRequestMessage(maidUuid));
         }
         if (!toolLoaded) {
-            SelfTalkPackets.CHANNEL.sendToServer(new ToolConfigRequestMessage(maidUuid));
+            sendToolRequest(false);
         }
+    }
+
+    private void sendSelfRequest(boolean refreshMaid) {
+        if (maid == null || !connected()) {
+            return;
+        }
+        selfQueries.add(new SwitchQuery(refreshMaid, switchQueryTick));
+        SelfTalkPackets.CHANNEL.sendToServer(new SelfTalkConfigRequestMessage(maid.getUUID()));
+    }
+
+    private void sendInterRequest(boolean refreshMaid) {
+        if (maid == null || !connected()) {
+            return;
+        }
+        interQueries.add(new SwitchQuery(refreshMaid, switchQueryTick));
+        SelfTalkPackets.CHANNEL.sendToServer(new InterChatConfigRequestMessage(maid.getUUID()));
+    }
+
+    private void sendSleepRequest(boolean refreshMaid) {
+        if (maid == null || !connected()) {
+            return;
+        }
+        sleepQueries.add(new SwitchQuery(refreshMaid, switchQueryTick));
+        SelfTalkPackets.CHANNEL.sendToServer(new SleepQuietConfigRequestMessage(maid.getUUID()));
+    }
+
+    private void sendToolRequest(boolean refreshMaid) {
+        if (maid == null || !connected()) {
+            return;
+        }
+        toolQueries.add(new SwitchQuery(refreshMaid, switchQueryTick));
+        SelfTalkPackets.CHANNEL.sendToServer(new ToolConfigRequestMessage(maid.getUUID()));
+    }
+
+    /** 单只编辑或再次切换全局前，把本组在途的刷新查询标为作废，其回包只出队不覆盖状态 */
+    private static void invalidatePendingRefreshes(ArrayDeque<SwitchQuery> queries) {
+        for (SwitchQuery query : queries) {
+            if (query.refreshMaid) {
+                query.stale = true;
+            }
+        }
+    }
+
+    /** 重查五组前作废全部在途查询，迟到旧回包不覆盖重查后的状态 */
+    private static void invalidateAllPendingQueries(ArrayDeque<SwitchQuery> queries) {
+        for (SwitchQuery query : queries) {
+            query.stale = true;
+        }
+    }
+
+    /** 清理队首超过 TIMEOUT_TICKS 仍未回包的条目：被限流丢弃的查询没有回包，避免死条目持续占队首 */
+    private boolean pruneExpiredSwitchQueries(ArrayDeque<SwitchQuery> queries) {
+        boolean pruned = false;
+        while (!queries.isEmpty() && switchQueryTick - queries.peek().sentTick >= TIMEOUT_TICKS) {
+            queries.poll();
+            pruned = true;
+        }
+        return pruned;
+    }
+
+    /**
+     * 在途查询超时后的失效恢复：未加载组只清死条目，由原 playerRetryTicks 缺失重试补查；
+     * 已加载组超时后按组只补查一次（仍需刷新补刷新查询，本地干净补基础查询），不清 dirty 以保留后续单只编辑保护。
+     */
+    private void tickSwitchQueryTimeouts() {
+        switchQueryTick++;
+        if (pruneExpiredSwitchQueries(selfQueries)) {
+            refreshSelfDesynced = true;
+            if (selfLoaded) {
+                if (refreshSelfExpected) {
+                    refreshSelfLenient = true;
+                    sendSelfRequest(true);
+                } else if (!dirtySelf) {
+                    sendSelfRequest(false);
+                }
+            }
+        }
+        if (pruneExpiredSwitchQueries(interQueries)) {
+            refreshInterDesynced = true;
+            if (interLoaded) {
+                if (refreshInterExpected) {
+                    refreshInterLenient = true;
+                    sendInterRequest(true);
+                } else if (!dirtyInter) {
+                    sendInterRequest(false);
+                }
+            }
+        }
+        if (pruneExpiredSwitchQueries(sleepQueries)) {
+            refreshSleepDesynced = true;
+            if (sleepLoaded) {
+                if (refreshSleepExpected) {
+                    refreshSleepLenient = true;
+                    sendSleepRequest(true);
+                } else if (!dirtySleep) {
+                    sendSleepRequest(false);
+                }
+            }
+        }
+        if (pruneExpiredSwitchQueries(toolQueries)) {
+            refreshToolDesynced = true;
+            if (toolLoaded) {
+                if (refreshToolExpected) {
+                    refreshToolLenient = true;
+                    sendToolRequest(true);
+                } else if (!dirtyTool) {
+                    sendToolRequest(false);
+                }
+            }
+        }
+    }
+
+    /**
+     * 同组查询回包按发出顺序到达，优先与队首在途查询配对后决定是否接受本次回包。
+     * 已作废查询的回包不消耗新查询的刷新预期；无回包的死条目由 tickSwitchQueryTimeouts 超时清出，队列为空时退回原 dirty/预期守卫。
+     * 超时放宽本轮刷新后，不再依赖队首配对，继续接受全局值匹配的快照并以最后到达的为准。
+     */
+    private static boolean acceptSwitchResponse(ArrayDeque<SwitchQuery> queries, boolean dirty, boolean refreshExpected,
+                                                boolean lenient, boolean localGlobal, boolean responseGlobal) {
+        if (lenient) {
+            if (!queries.isEmpty()) {
+                queries.poll();
+            }
+            return refreshExpected && localGlobal == responseGlobal;
+        }
+        if (!queries.isEmpty()) {
+            SwitchQuery query = queries.poll();
+            if (query.stale) {
+                return false;
+            }
+            if (query.refreshMaid) {
+                return refreshExpected && localGlobal == responseGlobal;
+            }
+            return !dirty;
+        }
+        return !dirty || (refreshExpected && localGlobal == responseGlobal);
     }
 
     private void startInfoQuery() {
@@ -412,6 +590,14 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         refreshInterExpected = false;
         refreshSleepExpected = false;
         refreshToolExpected = false;
+        refreshSelfLenient = false;
+        refreshInterLenient = false;
+        refreshSleepLenient = false;
+        refreshToolLenient = false;
+        invalidateAllPendingQueries(selfQueries);
+        invalidateAllPendingQueries(interQueries);
+        invalidateAllPendingQueries(sleepQueries);
+        invalidateAllPendingQueries(toolQueries);
         sendAllPlayerRequests();
         playerRetryTicks = 0;
     }
@@ -420,32 +606,41 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
 
     public void applyResponse(boolean adminEnabled, boolean globalEnabled, boolean maidEnabled) {
         this.adminEnabled = adminEnabled;
-        boolean accept = !dirtySelf || (refreshSelfExpected && this.globalEnabled == globalEnabled);
+        boolean accept = acceptSwitchResponse(selfQueries, dirtySelf, refreshSelfExpected, refreshSelfLenient,
+                this.globalEnabled, globalEnabled);
         if (accept) {
             this.globalEnabled = globalEnabled;
             this.maidEnabled = maidEnabled;
-            refreshSelfExpected = false;
+            if (!refreshSelfLenient) {
+                refreshSelfExpected = false;
+            }
         }
         selfLoaded = true;
     }
 
     public void applyInterChatResponse(boolean adminEnabled, boolean globalEnabled, boolean maidEnabled) {
         this.adminEnabled = adminEnabled;
-        boolean accept = !dirtyInter || (refreshInterExpected && this.interGlobalEnabled == globalEnabled);
+        boolean accept = acceptSwitchResponse(interQueries, dirtyInter, refreshInterExpected, refreshInterLenient,
+                this.interGlobalEnabled, globalEnabled);
         if (accept) {
             this.interGlobalEnabled = globalEnabled;
             this.interMaidEnabled = maidEnabled;
-            refreshInterExpected = false;
+            if (!refreshInterLenient) {
+                refreshInterExpected = false;
+            }
         }
         interLoaded = true;
     }
 
     public void applySleepQuietResponse(boolean globalEnabled, boolean maidEnabled) {
-        boolean accept = !dirtySleep || (refreshSleepExpected && this.sleepGlobalEnabled == globalEnabled);
+        boolean accept = acceptSwitchResponse(sleepQueries, dirtySleep, refreshSleepExpected, refreshSleepLenient,
+                this.sleepGlobalEnabled, globalEnabled);
         if (accept) {
             this.sleepGlobalEnabled = globalEnabled;
             this.sleepMaidEnabled = maidEnabled;
-            refreshSleepExpected = false;
+            if (!refreshSleepLenient) {
+                refreshSleepExpected = false;
+            }
         }
         sleepLoaded = true;
     }
@@ -479,11 +674,14 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
 
     public void applyToolResponse(boolean toolAdminEnabled, boolean globalEnabled, boolean maidEnabled) {
         this.toolFeatureEnabled = toolAdminEnabled;
-        boolean accept = !dirtyTool || (refreshToolExpected && this.toolGlobalEnabled == globalEnabled);
+        boolean accept = acceptSwitchResponse(toolQueries, dirtyTool, refreshToolExpected, refreshToolLenient,
+                this.toolGlobalEnabled, globalEnabled);
         if (accept) {
             this.toolGlobalEnabled = globalEnabled;
             this.toolMaidEnabled = maidEnabled;
-            refreshToolExpected = false;
+            if (!refreshToolLenient) {
+                refreshToolExpected = false;
+            }
         }
         toolLoaded = true;
     }
@@ -549,11 +747,15 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         SelfTalkPackets.CHANNEL.sendToServer(new SelfTalkConfigSetMessage(Optional.empty(), next));
         globalEnabled = next;
         dirtySelf = true;
+        refreshSelfExpected = false;
+        refreshSelfLenient = false;
+        invalidatePendingRefreshes(selfQueries);
         if (!next) {
             maidEnabled = false;
         } else if (connected() && maid != null) {
-            SelfTalkPackets.CHANNEL.sendToServer(new SelfTalkConfigRequestMessage(maid.getUUID()));
+            sendSelfRequest(true);
             refreshSelfExpected = true;
+            refreshSelfLenient = refreshSelfDesynced;
         }
     }
 
@@ -566,6 +768,9 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                 new SelfTalkConfigSetMessage(Optional.of(maid.getUUID()), next));
         maidEnabled = next;
         dirtySelf = true;
+        refreshSelfExpected = false;
+        refreshSelfLenient = false;
+        invalidatePendingRefreshes(selfQueries);
     }
 
     private void toggleInterGlobal() {
@@ -576,11 +781,15 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         SelfTalkPackets.CHANNEL.sendToServer(new InterChatConfigSetMessage(Optional.empty(), next));
         interGlobalEnabled = next;
         dirtyInter = true;
+        refreshInterExpected = false;
+        refreshInterLenient = false;
+        invalidatePendingRefreshes(interQueries);
         if (!next) {
             interMaidEnabled = false;
         } else if (connected() && maid != null) {
-            SelfTalkPackets.CHANNEL.sendToServer(new InterChatConfigRequestMessage(maid.getUUID()));
+            sendInterRequest(true);
             refreshInterExpected = true;
+            refreshInterLenient = refreshInterDesynced;
         }
     }
 
@@ -593,6 +802,9 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                 new InterChatConfigSetMessage(Optional.of(maid.getUUID()), next));
         interMaidEnabled = next;
         dirtyInter = true;
+        refreshInterExpected = false;
+        refreshInterLenient = false;
+        invalidatePendingRefreshes(interQueries);
     }
 
     private void toggleSleepGlobal() {
@@ -603,11 +815,15 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         SelfTalkPackets.CHANNEL.sendToServer(new SleepQuietConfigSetMessage(Optional.empty(), next));
         sleepGlobalEnabled = next;
         dirtySleep = true;
+        refreshSleepExpected = false;
+        refreshSleepLenient = false;
+        invalidatePendingRefreshes(sleepQueries);
         if (next) {
             sleepMaidEnabled = true;
         } else if (connected() && maid != null) {
-            SelfTalkPackets.CHANNEL.sendToServer(new SleepQuietConfigRequestMessage(maid.getUUID()));
+            sendSleepRequest(true);
             refreshSleepExpected = true;
+            refreshSleepLenient = refreshSleepDesynced;
         }
     }
 
@@ -620,6 +836,9 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                 new SleepQuietConfigSetMessage(Optional.of(maid.getUUID()), next));
         sleepMaidEnabled = next;
         dirtySleep = true;
+        refreshSleepExpected = false;
+        refreshSleepLenient = false;
+        invalidatePendingRefreshes(sleepQueries);
     }
 
     private void toggleToolGlobal() {
@@ -630,10 +849,14 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         SelfTalkPackets.CHANNEL.sendToServer(new ToolConfigSetMessage(Optional.empty(), next));
         toolGlobalEnabled = next;
         dirtyTool = true;
+        refreshToolExpected = false;
+        refreshToolLenient = false;
+        invalidatePendingRefreshes(toolQueries);
         if (next) {
             if (connected() && maid != null) {
-                SelfTalkPackets.CHANNEL.sendToServer(new ToolConfigRequestMessage(maid.getUUID()));
+                sendToolRequest(true);
                 refreshToolExpected = true;
+                refreshToolLenient = refreshToolDesynced;
             }
         } else {
             toolMaidEnabled = false;
@@ -648,6 +871,9 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         SelfTalkPackets.CHANNEL.sendToServer(new ToolConfigSetMessage(Optional.of(maid.getUUID()), next));
         toolMaidEnabled = next;
         dirtyTool = true;
+        refreshToolExpected = false;
+        refreshToolLenient = false;
+        invalidatePendingRefreshes(toolQueries);
     }
 
     private void toggleWaitingBubbles() {
@@ -730,6 +956,8 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                 }
             }
         }
+
+        tickSwitchQueryTimeouts();
 
         playerRetryTicks++;
         if (playerRetryTicks >= TIMEOUT_TICKS) {
@@ -1123,6 +1351,18 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         return Math.min(0, value);
     }
 
+    /** 分类导航的实际可见区：纵向排除标题区，窄屏横向整行可见 */
+    private Rect navViewport() {
+        if (narrow) {
+            return new Rect(navX, navY, navW, navH);
+        }
+        return new Rect(navX, navY + navTitleH, navW - 2, navH - navTitleH);
+    }
+
+    private boolean navItemHover(NavItem item, double mouseX, double mouseY) {
+        return navViewport().contains(mouseX, mouseY) && item.rect().contains(mouseX, mouseY);
+    }
+
     private void layoutContent() {
         emptyRects(chatGlobalRects);
         emptyRects(chatSingleRects);
@@ -1192,7 +1432,8 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
 
     private void layoutPrompts() {
         int rowW = Math.max(80, bodyW - 10);
-        promptRowW = rowW;
+        // 输入框固定在正文宽内，右侧依次留出内滚动条 8 像素、间隔 1 像素和整页滚动条
+        int boxW = Math.max(1, bodyW - 18);
         String globalTitle = Component.translatable(PREFIX + "custom_prompt.global_title").getString();
         String maidTitle = Component.translatable(PREFIX + "custom_prompt.maid_title", maidName()).getString();
         String hint = overrideHintText();
@@ -1208,18 +1449,14 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
 
         promptGlobalCaptionRect = new Rect(x, y, rowW, captionH);
         y += captionH;
-        promptGlobalBoxRect = new Rect(x, y, rowW, PROMPT_BOX_HEIGHT);
-        globalPromptBox.setX(x);
-        globalPromptBox.setY(y);
-        globalPromptBox.setWidth(rowW);
+        promptGlobalBoxRect = new Rect(x, y, boxW, PROMPT_BOX_HEIGHT);
+        ensurePromptBox(true, boxW, x, y);
         y += PROMPT_BOX_HEIGHT + font.lineHeight + 6;
 
         promptMaidCaptionRect = new Rect(x, y, rowW, captionH);
         y += captionH;
-        promptMaidBoxRect = new Rect(x, y, rowW, PROMPT_BOX_HEIGHT);
-        maidPromptBox.setX(x);
-        maidPromptBox.setY(y);
-        maidPromptBox.setWidth(rowW);
+        promptMaidBoxRect = new Rect(x, y, boxW, PROMPT_BOX_HEIGHT);
+        ensurePromptBox(false, boxW, x, y);
         y += PROMPT_BOX_HEIGHT + font.lineHeight + 6 + 4;
 
         promptOverrideRect = new Rect(x, y, rowW, overrideH);
@@ -1228,6 +1465,83 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
 
         promptScrollTrack = new Rect(bodyX + bodyW - 7, bodyY, 6, bodyH);
         updatePromptScrollThumb();
+    }
+
+    /** 同宽只更新位置与显示状态；宽度变化时重建控件以获得正确换行宽度 */
+    private void ensurePromptBox(boolean global, int width, int x, int y) {
+        GuardedMultiLineEditBox box = global ? globalPromptBox : maidPromptBox;
+        if (box.getWidth() != width) {
+            box = rebuildPromptBox(global, width);
+            if (global) {
+                globalPromptBox = box;
+            } else {
+                maidPromptBox = box;
+            }
+        }
+        box.setX(x);
+        box.setY(y);
+        box.setEditable(promptEditable());
+    }
+
+    /** 重建单个输入框：搬运原文、光标、选区锚点、焦点与内部滚动，全程屏蔽监听 */
+    private GuardedMultiLineEditBox rebuildPromptBox(boolean global, int width) {
+        GuardedMultiLineEditBox old = global ? globalPromptBox : maidPromptBox;
+        if (promptDragBox == old) {
+            endPromptDrag();
+        }
+        String value = old.getValue();
+        boolean oldFocused = old.isFocused();
+        MultilineTextField oldField = ((MultiLineEditBoxAccessor) old).maid_self_talk$textField();
+        int cursor = oldField.cursor();
+        int anchor = ((MultilineTextFieldAccessor) oldField).maid_self_talk$selectCursor();
+        double oldScroll = old.getScrollAmountInternal();
+        boolean editable = promptEditable();
+        boolean shouldFocus = oldFocused
+                && (global ? "prompt.global" : "prompt.maid").equals(focusedKey) && editable;
+        boolean previousSuspend = suspendPromptListener;
+        suspendPromptListener = true;
+        GuardedMultiLineEditBox box = createPromptBox(global, this.font, width);
+        box.setX(old.getX());
+        box.setY(old.getY());
+        box.setValue(value);
+        MultilineTextField newField = ((MultiLineEditBoxAccessor) box).maid_self_talk$textField();
+        newField.setSelecting(false);
+        newField.seekCursor(Whence.ABSOLUTE, anchor);
+        if (cursor != anchor) {
+            newField.setSelecting(true);
+            newField.seekCursor(Whence.ABSOLUTE, cursor);
+            newField.setSelecting(false);
+        }
+        box.setEditable(editable);
+        box.setFocused(shouldFocus);
+        if (!shouldFocus) {
+            box.setScrollAmountInternal(oldScroll);
+        }
+        suspendPromptListener = previousSuspend;
+        return box;
+    }
+
+    private void endPromptDrag() {
+        if (promptDragBox != null) {
+            GuardedMultiLineEditBox box = promptDragBox;
+            promptDragBox = null;
+            box.stopScrolling();
+        }
+    }
+
+    private static Rect innerScrollbarRect(Rect boxRect) {
+        return new Rect(boxRect.x + boxRect.w, boxRect.y, 8, boxRect.h);
+    }
+
+    /** 框体正文或已显示的内滚动条是否命中（按正文可见区裁剪） */
+    private boolean promptBoxAreaHit(GuardedMultiLineEditBox box, Rect boxRect, double mouseX, double mouseY) {
+        if (!bodyRect.contains(mouseX, mouseY)) {
+            return false;
+        }
+        if (boxRect.contains(mouseX, mouseY)) {
+            return true;
+        }
+        return box.isScrollbarShown() && innerScrollbarRect(boxRect).contains(mouseX, mouseY);
     }
 
     private String overrideHintText() {
@@ -1518,6 +1832,11 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     private void syncPromptBoxFocus() {
         boolean global = "prompt.global".equals(focusedKey) && promptEditable();
         boolean maidFocus = "prompt.maid".equals(focusedKey) && promptEditable();
+        if (promptDragBox != null
+                && !(global && promptDragBox == globalPromptBox)
+                && !(maidFocus && promptDragBox == maidPromptBox)) {
+            endPromptDrag();
+        }
         globalPromptBox.setFocused(global);
         maidPromptBox.setFocused(maidFocus);
     }
@@ -1531,7 +1850,6 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         }
         focusedKey = key;
         syncPromptBoxFocus();
-        ensureFocusVisible(key);
     }
 
     private boolean activePanelHasFocus() {
@@ -1580,6 +1898,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         reusePanel.clearFocus();
         serverPanel.clearFocus();
         scrollDragKind = 0;
+        endPromptDrag();
     }
 
     private List<String> outerFocusList() {
@@ -1919,6 +2238,10 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         clearAllFocus();
         requeryPlayerSettings();
         enterPlayerCategorySessions(playerCategory);
+        if (!infoHasSnapshot && !infoActive) {
+            // 首次服务器查询未取得 ENABLED 快照时补查，由它建立新会话
+            startInfoQuery();
+        }
         ensureNavSelectedVisible();
     }
 
@@ -2057,23 +2380,6 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         }
     }
 
-    private void switchSideToPlayerNow() {
-        serverPanel.close();
-        side = Side.PLAYER;
-        focusedKey = null;
-        clearAllFocus();
-        chatScroll = 0;
-        promptScroll = 0;
-        requeryPlayerSettings();
-        enterPlayerCategorySessions(playerCategory);
-        if (!infoHasSnapshot) {
-            // 首次服务器查询与服务器页均未取得 ENABLED 时的兜底查询
-            startInfoQuery();
-        }
-        updateLayout();
-        ensureNavSelectedVisible();
-    }
-
     private void handleNavClick(String key) {
         if (side == Side.SERVER) {
             ServerSettingsPanel.ServerCategory cat = ServerSettingsPanel.categoryByKey(key);
@@ -2144,6 +2450,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         environmentContextPanel.clearFocus();
         reusePanel.clearFocus();
         serverPanel.clearFocus();
+        endPromptDrag();
         globalPromptBox.setFocused(false);
         maidPromptBox.setFocused(false);
         focusedKey = null;
@@ -2197,13 +2504,19 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         updateLayout();
         if (dialogOpen) {
-            handleDialogClick(mouseX, mouseY, button);
+            if (button == 0) {
+                handleDialogClick(mouseX, mouseY, button);
+            }
             return true;
         }
         boolean overExternal = isExternalArea(mouseX, mouseY);
         if (overExternal) {
             externalMouseDown = true;
             return super.mouseClicked(mouseX, mouseY, button);
+        }
+        // 自绘区域仅响应左键，右键与中键不触发任何自绘操作
+        if (button != 0) {
+            return true;
         }
         if (serverBlocked()) {
             if (bodyRect.contains(mouseX, mouseY)) {
@@ -2240,7 +2553,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
             return true;
         }
         for (NavItem item : navItems) {
-            if (item.rect().contains(mouseX, mouseY)) {
+            if (navItemHover(item, mouseX, mouseY)) {
                 handleNavClick(item.key());
                 return true;
             }
@@ -2406,24 +2719,12 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
             }
             return;
         }
-        if (promptGlobalBoxRect.contains(mouseX, mouseY)) {
-            if (promptEditable()) {
-                focusPrompt("prompt.global");
-                scrollDragKind = 0;
-                globalPromptBox.mouseClicked(mouseX, mouseY, button);
-            } else {
-                clearAllFocus();
-            }
+        if (promptBoxAreaHit(globalPromptBox, promptGlobalBoxRect, mouseX, mouseY)) {
+            pressPromptBox(true, mouseX, mouseY, button);
             return;
         }
-        if (promptMaidBoxRect.contains(mouseX, mouseY)) {
-            if (promptEditable()) {
-                focusPrompt("prompt.maid");
-                scrollDragKind = 0;
-                maidPromptBox.mouseClicked(mouseX, mouseY, button);
-            } else {
-                clearAllFocus();
-            }
+        if (promptBoxAreaHit(maidPromptBox, promptMaidBoxRect, mouseX, mouseY)) {
+            pressPromptBox(false, mouseX, mouseY, button);
             return;
         }
         if (promptOverrideRect.contains(mouseX, mouseY)) {
@@ -2441,6 +2742,19 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
             flushPromptEdits();
         }
         clearAllFocus();
+    }
+
+    private void pressPromptBox(boolean global, double mouseX, double mouseY, int button) {
+        if (!promptEditable()) {
+            clearAllFocus();
+            return;
+        }
+        GuardedMultiLineEditBox box = global ? globalPromptBox : maidPromptBox;
+        focusPrompt(global ? "prompt.global" : "prompt.maid");
+        scrollDragKind = 0;
+        if (box.mouseClicked(mouseX, mouseY, button)) {
+            promptDragBox = box;
+        }
     }
 
     private void handleDialogClick(double mouseX, double mouseY, int button) {
@@ -2477,16 +2791,21 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         if (dialogOpen) {
             return true;
         }
+        // 自绘拖动仅由左键结束，其他按键的松开不能终止现有左键拖动
+        if (button != 0) {
+            return true;
+        }
+        if (promptDragBox != null) {
+            GuardedMultiLineEditBox box = promptDragBox;
+            box.mouseReleased(mouseX, mouseY, button);
+            promptDragBox = null;
+            return true;
+        }
         if (scrollDragKind != 0) {
             scrollDragKind = 0;
             return true;
         }
         if (side == Side.PLAYER && playerCategory == PlayerCategory.PROMPTS) {
-            if ("prompt.global".equals(focusedKey)) {
-                globalPromptBox.mouseReleased(mouseX, mouseY, button);
-            } else if ("prompt.maid".equals(focusedKey)) {
-                maidPromptBox.mouseReleased(mouseX, mouseY, button);
-            }
             return true;
         }
         if (side == Side.SERVER) {
@@ -2510,6 +2829,14 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         if (dialogOpen) {
             return true;
         }
+        // 自绘拖动仅由左键开始和延续，其他按键不能移动现有拖动
+        if (button != 0) {
+            return true;
+        }
+        if (promptDragBox != null) {
+            promptDragBox.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+            return true;
+        }
         if (scrollDragKind == 1 && chatMaxScroll > 0) {
             int range = chatBody.h - chatScrollThumb.h;
             if (range > 0) {
@@ -2529,12 +2856,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
             return true;
         }
         if (side == Side.PLAYER && playerCategory == PlayerCategory.PROMPTS) {
-            if ("prompt.global".equals(focusedKey)) {
-                return globalPromptBox.mouseDragged(mouseX, mouseY, button, dragX, dragY);
-            }
-            if ("prompt.maid".equals(focusedKey)) {
-                return maidPromptBox.mouseDragged(mouseX, mouseY, button, dragX, dragY);
-            }
+            return true;
         }
         if (side == Side.SERVER) {
             return serverPanel.mouseDragged(mouseX, mouseY, button, dragX, dragY);
@@ -2573,11 +2895,15 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
             }
             return true;
         }
-        if (side == Side.PLAYER && playerCategory == PlayerCategory.PROMPTS
-                && (promptGlobalBoxRect.contains(mouseX, mouseY) || promptMaidBoxRect.contains(mouseX, mouseY))) {
-            MultiLineEditBox box = promptGlobalBoxRect.contains(mouseX, mouseY) ? globalPromptBox : maidPromptBox;
-            if (promptBoxScrollable(box)) {
-                box.mouseScrolled(mouseX, mouseY, delta);
+        if (side == Side.PLAYER && playerCategory == PlayerCategory.PROMPTS) {
+            GuardedMultiLineEditBox hitBox = null;
+            if (promptBoxAreaHit(globalPromptBox, promptGlobalBoxRect, mouseX, mouseY)) {
+                hitBox = globalPromptBox;
+            } else if (promptBoxAreaHit(maidPromptBox, promptMaidBoxRect, mouseX, mouseY)) {
+                hitBox = maidPromptBox;
+            }
+            if (hitBox != null && hitBox.canScrollDirection(delta)) {
+                hitBox.mouseScrolled(mouseX, mouseY, delta);
                 return true;
             }
         }
@@ -2617,23 +2943,6 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
 
     private int clampNavScrollForCurrent() {
         return Math.max(-navMaxScroll, Math.min(0, navScroll));
-    }
-
-    private boolean promptBoxScrollable(MultiLineEditBox box) {
-        String value = box.getValue();
-        if (value == null || value.isEmpty()) {
-            return false;
-        }
-        String[] lines = value.split("\n", -1);
-        if (lines.length > 2) {
-            return true;
-        }
-        for (String line : lines) {
-            if (font.width(line) > promptRowW - 12) {
-                return true;
-            }
-        }
-        return false;
     }
 
     @Override
@@ -2896,13 +3205,10 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
             graphics.drawString(font, Component.translatable(PREFIX + "nav.title"),
                     navX + 10, navY + 3, SetupUi.C_MUTED, true);
         }
-        if (narrow) {
-            graphics.enableScissor(navX, navY, navX + navW, navY + navH);
-        } else {
-            graphics.enableScissor(navX, navY + navTitleH, navX + navW - 2, navY + navH);
-        }
+        Rect navView = navViewport();
+        graphics.enableScissor(navView.x, navView.y, navView.x + navView.w, navView.y + navView.h);
         for (NavItem item : navItems) {
-            boolean hover = item.rect().contains(mouseX, mouseY) && !isPointOverlappingHeader(mouseX, mouseY);
+            boolean hover = navItemHover(item, mouseX, mouseY);
             boolean focused = ("nav:" + item.key()).equals(focusedKey);
             drawNavItem(graphics, item, hover, focused);
         }
@@ -2939,10 +3245,6 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                     footerApplyRect.h, Component.translatable(PREFIX + "footer.apply"), SetupUi.ButtonStyle.PRIMARY,
                     footerApplyRect.contains(mouseX, mouseY), "footer.apply".equals(focusedKey), canApply);
         }
-    }
-
-    private boolean isPointOverlappingHeader(double mouseX, double mouseY) {
-        return mouseY < headerY + headerH;
     }
 
     private void drawTab(GuiGraphics graphics, Rect rect, String key, SetupUi.Icon icon, boolean selected,
@@ -3283,7 +3585,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         }
         // 导航
         for (NavItem item : navItems) {
-            if (item.rect().contains(mouseX, mouseY)) {
+            if (navItemHover(item, mouseX, mouseY)) {
                 if (side == Side.PLAYER) {
                     showTooltip(graphics, mouseX, mouseY, tooltipLines(item.tooltip()));
                 } else if (font.width(item.label()) > item.rect().w - 20) {
@@ -3356,8 +3658,11 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     }
 
     private boolean renderPromptTooltip(GuiGraphics graphics, int mouseX, int mouseY) {
-        boolean overGlobal = promptGlobalBoxRect.contains(mouseX, mouseY) || promptGlobalCaptionRect.contains(mouseX, mouseY);
-        boolean overMaid = promptMaidBoxRect.contains(mouseX, mouseY) || promptMaidCaptionRect.contains(mouseX, mouseY);
+        boolean inBody = bodyRect.contains(mouseX, mouseY);
+        boolean overGlobal = promptBoxAreaHit(globalPromptBox, promptGlobalBoxRect, mouseX, mouseY)
+                || (inBody && promptGlobalCaptionRect.contains(mouseX, mouseY));
+        boolean overMaid = promptBoxAreaHit(maidPromptBox, promptMaidBoxRect, mouseX, mouseY)
+                || (inBody && promptMaidCaptionRect.contains(mouseX, mouseY));
         if ((overGlobal || overMaid) && !promptEditable()) {
             String reason = !promptLoaded
                     ? Component.translatable(PREFIX + "hint.loading").getString()
@@ -3451,6 +3756,34 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         @Override
         public boolean charTyped(char codePoint, int modifiers) {
             return this.editable && super.charTyped(codePoint, modifiers);
+        }
+
+        boolean isScrollbarShown() {
+            return scrollbarVisible();
+        }
+
+        double getScrollAmountInternal() {
+            return scrollAmount();
+        }
+
+        void setScrollAmountInternal(double amount) {
+            setScrollAmount(Math.min(amount, getMaxScrollAmount()));
+        }
+
+        /** 按滚轮方向判断内部是否还能继续滚动 */
+        boolean canScrollDirection(double delta) {
+            if (delta > 0.0D) {
+                return scrollAmount() > 0.0D;
+            }
+            if (delta < 0.0D) {
+                return scrollAmount() < (double) getMaxScrollAmount();
+            }
+            return false;
+        }
+
+        /** 解除原版滚动条拖动的内部状态 */
+        void stopScrolling() {
+            super.mouseReleased(getX(), getY(), 0);
         }
     }
 }
