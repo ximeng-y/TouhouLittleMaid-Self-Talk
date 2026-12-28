@@ -73,7 +73,7 @@ public final class EnvironmentContextPanel {
     private boolean historyChangePending;
 
     // ===== 搜索与过滤 =====
-    private final EditBox searchBox;
+    private final SettingsInputBox searchBox;
     private String query = "";
     private boolean suppressSearchEdit;
     private final List<EnvironmentContextOption> filteredOptions = new ArrayList<>();
@@ -116,7 +116,7 @@ public final class EnvironmentContextPanel {
             modes.put(option.key(), option.defaultMode());
             availability.put(option.key(), EnvironmentContextSettings.Availability.PROVIDER_MISSING);
         }
-        this.searchBox = new EditBox(font, 0, -1000, 10, 16, Component.empty());
+        this.searchBox = new SettingsInputBox(font);
         this.searchBox.setBordered(false);
         this.searchBox.setMaxLength(128);
         this.searchBox.setHint(Component.translatable(
@@ -450,10 +450,17 @@ public final class EnvironmentContextPanel {
             this.scrollOffset = clampScroll(scrollOffset);
         }
 
-        searchBox.setX(rowX + 3);
-        searchBox.setY(searchBoxY() + 3);
-        searchBox.setWidth(Math.max(20, rowW - 6));
+        placeSearchBox();
         searchBox.setVisible(true);
+    }
+
+    /** 搜索框外框顶端为 searchBoxY()+3，文字垂直居中，命中区覆盖整个 20 像素框高 */
+    private void placeSearchBox() {
+        int top = searchBoxY() + 3;
+        searchBox.setX(rowX + 3);
+        searchBox.setY(top + (20 - font.lineHeight) / 2);
+        searchBox.setWidth(Math.max(20, rowW - 6));
+        searchBox.setHitBounds(top, 20);
     }
 
     private int clampPanelScroll(int value) {
@@ -992,9 +999,7 @@ public final class EnvironmentContextPanel {
         if (focused) {
             graphics.fill(rowX + 2, sy + 5, rowX + rowW - 2, sy + 6, 0xFF10101B);
         }
-        searchBox.setX(rowX + 3);
-        searchBox.setY(sy + 4);
-        searchBox.setWidth(Math.max(20, rowW - 6));
+        placeSearchBox();
         searchBox.render(graphics, hovered ? mouseX : -10000, hovered ? mouseY : -10000, 0.0F);
     }
 

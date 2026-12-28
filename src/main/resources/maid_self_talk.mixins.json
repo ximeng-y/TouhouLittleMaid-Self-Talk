@@ -30,7 +30,10 @@
     "AIChatScreenMixin",
     "HistoryAIChatScreenMixin",
     "SettingEditScreenMixin",
-    "SelfTalkChatBubbleRendererMixin"  ],
+    "SelfTalkChatBubbleRendererMixin",
+    "MultiLineEditBoxAccessor",
+    "MultilineTextFieldAccessor"
+  ],
   "injectors": {
     "defaultRequire": 1
   }
