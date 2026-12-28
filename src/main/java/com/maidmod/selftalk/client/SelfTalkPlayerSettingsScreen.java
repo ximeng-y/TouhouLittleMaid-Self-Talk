@@ -162,6 +162,11 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     private boolean refreshInterExpected;
     private boolean refreshSleepExpected;
     private boolean refreshToolExpected;
+    /** 超时清理发生在刷新途中后放宽本轮刷新：继续接受全局值匹配的回包并以最后到达为准，直到再次编辑或切换 */
+    private boolean refreshSelfLenient;
+    private boolean refreshInterLenient;
+    private boolean refreshSleepLenient;
+    private boolean refreshToolLenient;
     /** 各组已发出未回包的查询队列：回包按序与队首配对，避免已作废旧查询消耗新刷新预期 */
     private final ArrayDeque<SwitchQuery> selfQueries = new ArrayDeque<>();
     private final ArrayDeque<SwitchQuery> interQueries = new ArrayDeque<>();
@@ -468,6 +473,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         switchQueryTick++;
         if (pruneExpiredSwitchQueries(selfQueries) && selfLoaded) {
             if (refreshSelfExpected) {
+                refreshSelfLenient = true;
                 sendSelfRequest(true);
             } else if (!dirtySelf) {
                 sendSelfRequest(false);
@@ -475,6 +481,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         }
         if (pruneExpiredSwitchQueries(interQueries) && interLoaded) {
             if (refreshInterExpected) {
+                refreshInterLenient = true;
                 sendInterRequest(true);
             } else if (!dirtyInter) {
                 sendInterRequest(false);
@@ -482,6 +489,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         }
         if (pruneExpiredSwitchQueries(sleepQueries) && sleepLoaded) {
             if (refreshSleepExpected) {
+                refreshSleepLenient = true;
                 sendSleepRequest(true);
             } else if (!dirtySleep) {
                 sendSleepRequest(false);
@@ -489,6 +497,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         }
         if (pruneExpiredSwitchQueries(toolQueries) && toolLoaded) {
             if (refreshToolExpected) {
+                refreshToolLenient = true;
                 sendToolRequest(true);
             } else if (!dirtyTool) {
                 sendToolRequest(false);
@@ -499,9 +508,16 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     /**
      * 同组查询回包按发出顺序到达，优先与队首在途查询配对后决定是否接受本次回包。
      * 已作废查询的回包不消耗新查询的刷新预期；无回包的死条目由 tickSwitchQueryTimeouts 超时清出，队列为空时退回原 dirty/预期守卫。
+     * 超时放宽本轮刷新后，不再依赖队首配对，继续接受全局值匹配的快照并以最后到达的为准。
      */
     private static boolean acceptSwitchResponse(ArrayDeque<SwitchQuery> queries, boolean dirty, boolean refreshExpected,
-                                                boolean localGlobal, boolean responseGlobal) {
+                                                boolean lenient, boolean localGlobal, boolean responseGlobal) {
+        if (lenient) {
+            if (!queries.isEmpty()) {
+                queries.poll();
+            }
+            return refreshExpected && localGlobal == responseGlobal;
+        }
         if (!queries.isEmpty()) {
             SwitchQuery query = queries.poll();
             if (query.stale) {
@@ -557,6 +573,10 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         refreshInterExpected = false;
         refreshSleepExpected = false;
         refreshToolExpected = false;
+        refreshSelfLenient = false;
+        refreshInterLenient = false;
+        refreshSleepLenient = false;
+        refreshToolLenient = false;
         invalidateAllPendingQueries(selfQueries);
         invalidateAllPendingQueries(interQueries);
         invalidateAllPendingQueries(sleepQueries);
@@ -569,35 +589,41 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
 
     public void applyResponse(boolean adminEnabled, boolean globalEnabled, boolean maidEnabled) {
         this.adminEnabled = adminEnabled;
-        boolean accept = acceptSwitchResponse(selfQueries, dirtySelf, refreshSelfExpected,
+        boolean accept = acceptSwitchResponse(selfQueries, dirtySelf, refreshSelfExpected, refreshSelfLenient,
                 this.globalEnabled, globalEnabled);
         if (accept) {
             this.globalEnabled = globalEnabled;
             this.maidEnabled = maidEnabled;
-            refreshSelfExpected = false;
+            if (!refreshSelfLenient) {
+                refreshSelfExpected = false;
+            }
         }
         selfLoaded = true;
     }
 
     public void applyInterChatResponse(boolean adminEnabled, boolean globalEnabled, boolean maidEnabled) {
         this.adminEnabled = adminEnabled;
-        boolean accept = acceptSwitchResponse(interQueries, dirtyInter, refreshInterExpected,
+        boolean accept = acceptSwitchResponse(interQueries, dirtyInter, refreshInterExpected, refreshInterLenient,
                 this.interGlobalEnabled, globalEnabled);
         if (accept) {
             this.interGlobalEnabled = globalEnabled;
             this.interMaidEnabled = maidEnabled;
-            refreshInterExpected = false;
+            if (!refreshInterLenient) {
+                refreshInterExpected = false;
+            }
         }
         interLoaded = true;
     }
 
     public void applySleepQuietResponse(boolean globalEnabled, boolean maidEnabled) {
-        boolean accept = acceptSwitchResponse(sleepQueries, dirtySleep, refreshSleepExpected,
+        boolean accept = acceptSwitchResponse(sleepQueries, dirtySleep, refreshSleepExpected, refreshSleepLenient,
                 this.sleepGlobalEnabled, globalEnabled);
         if (accept) {
             this.sleepGlobalEnabled = globalEnabled;
             this.sleepMaidEnabled = maidEnabled;
-            refreshSleepExpected = false;
+            if (!refreshSleepLenient) {
+                refreshSleepExpected = false;
+            }
         }
         sleepLoaded = true;
     }
@@ -631,12 +657,14 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
 
     public void applyToolResponse(boolean toolAdminEnabled, boolean globalEnabled, boolean maidEnabled) {
         this.toolFeatureEnabled = toolAdminEnabled;
-        boolean accept = acceptSwitchResponse(toolQueries, dirtyTool, refreshToolExpected,
+        boolean accept = acceptSwitchResponse(toolQueries, dirtyTool, refreshToolExpected, refreshToolLenient,
                 this.toolGlobalEnabled, globalEnabled);
         if (accept) {
             this.toolGlobalEnabled = globalEnabled;
             this.toolMaidEnabled = maidEnabled;
-            refreshToolExpected = false;
+            if (!refreshToolLenient) {
+                refreshToolExpected = false;
+            }
         }
         toolLoaded = true;
     }
@@ -703,6 +731,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         globalEnabled = next;
         dirtySelf = true;
         refreshSelfExpected = false;
+        refreshSelfLenient = false;
         invalidatePendingRefreshes(selfQueries);
         if (!next) {
             maidEnabled = false;
@@ -722,6 +751,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         maidEnabled = next;
         dirtySelf = true;
         refreshSelfExpected = false;
+        refreshSelfLenient = false;
         invalidatePendingRefreshes(selfQueries);
     }
 
@@ -734,6 +764,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         interGlobalEnabled = next;
         dirtyInter = true;
         refreshInterExpected = false;
+        refreshInterLenient = false;
         invalidatePendingRefreshes(interQueries);
         if (!next) {
             interMaidEnabled = false;
@@ -753,6 +784,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         interMaidEnabled = next;
         dirtyInter = true;
         refreshInterExpected = false;
+        refreshInterLenient = false;
         invalidatePendingRefreshes(interQueries);
     }
 
@@ -765,6 +797,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         sleepGlobalEnabled = next;
         dirtySleep = true;
         refreshSleepExpected = false;
+        refreshSleepLenient = false;
         invalidatePendingRefreshes(sleepQueries);
         if (next) {
             sleepMaidEnabled = true;
@@ -784,6 +817,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         sleepMaidEnabled = next;
         dirtySleep = true;
         refreshSleepExpected = false;
+        refreshSleepLenient = false;
         invalidatePendingRefreshes(sleepQueries);
     }
 
@@ -796,6 +830,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         toolGlobalEnabled = next;
         dirtyTool = true;
         refreshToolExpected = false;
+        refreshToolLenient = false;
         invalidatePendingRefreshes(toolQueries);
         if (next) {
             if (connected() && maid != null) {
@@ -816,6 +851,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         toolMaidEnabled = next;
         dirtyTool = true;
         refreshToolExpected = false;
+        refreshToolLenient = false;
         invalidatePendingRefreshes(toolQueries);
     }
 
