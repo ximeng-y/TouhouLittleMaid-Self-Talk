@@ -10,7 +10,7 @@
 - **双分支双线**：
   - `neoforge-1.21.1` 分支（GitHub 默认分支）：NeoForge 1.21.1（NeoForge 21.1.219 / ModDevGradle 2.0.95 / Java 21；TLM 1.5.3-neoforge+mc1.21.1）
   - `forge-1.20.1` 分支：Forge 1.20.1（Forge 47.2.0 / ForgeGradle 6 + parchment + mixingradle / Java 17；TLM 1.5.3-forge+mc1.20.1，fg.deobf）
-- 产物 jar 使用分支后缀区分：neoforge 线 `build/libs/tlm-self-talk-1.4.0-neoforge-1.21.1.jar`；forge 线 `build/libs/tlm-self-talk-1.4.0-forge-1.20.1.jar`（正式发布 jar 由 jarJar 任务产出）
+- 产物 jar 使用分支后缀区分：neoforge 线 `build/libs/tlm-self-talk-1.5.0-neoforge-1.21.1.jar`；forge 线 `build/libs/tlm-self-talk-1.5.0-forge-1.20.1.jar`（正式发布 jar 由 jarJar 任务产出）
 
 - 项目自带 Gradle Wrapper（Gradle 8.14.3，下载地址与校验和见 `gradle/wrapper/gradle-wrapper.properties`）：`gradlew.bat <task>`（Windows）/ `./gradlew <task>`（bash），首次运行会下载对应发行版到 `~/.gradle/wrapper/dists/`
 - `JAVA_HOME` 指向 JDK17 构建 forge-1.20.1 线，指向 JDK21 构建 neoforge-1.21.1 线
@@ -24,9 +24,10 @@
 - 人设：`MaidPersonaRuntime` 管理原版／四栏模式与召回，`PlayerPersonaChatSession` 接入玩家聊天，`persona/` 管理检索与 AI 拆分。
 - 预制复用：`SelfTalkReuseService` / `SelfTalkReuseStore` 管理匹配与库存，`PrebuiltAudioStore` 管理预制语音；由 `MaidSelfTalkService` 分流，`SelfTalkCallback` 统一交付。
 - 玩家设置：`PlayerSettingsStore` 为统一读写入口；NeoForge 使用 `SelfTalkAttachments`，Forge 使用 `PlayerSettingsSavedData`，旧档迁移见 `SelfTalkMigration`。
-- `client/`：设置、人设和复用界面，以及客户端配置与保存确认；Cloth Config 为可选的反射注册入口。
+- 服务器设置：`ServerSetting` 定义固定 49 项字段，`ServerSettingsService` 负责整页读取、校验与保存，客户端 `ServerSettingsPanel` / `ServerSettingsDraft` 管理草稿和保存确认。
+- `client/`：自绘女仆设置页、嵌入式环境上下文与预制回复面板、人设界面，以及客户端配置与保存确认；Cloth Config 入口和编译依赖已移除。
 - `mixin/`：接入 TLM 聊天、历史、工具与 TTS；注入清单见 `src/main/resources/maid_self_talk.mixins.json`。
-- `network/`：双线协议版本串均为 `17`，NeoForge 使用 payload，Forge 使用 message；注册、字段和版本演进见各分支 `SelfTalkPackets`。协议不向后兼容，修改报文结构时同步调整版本。
+- `network/`：双线协议版本串均为 `18`，NeoForge 使用 payload，Forge 使用 message；注册、字段和版本演进见各分支 `SelfTalkPackets`。协议不向后兼容，修改报文结构时同步调整版本。
 
 ## 开发约定
 
