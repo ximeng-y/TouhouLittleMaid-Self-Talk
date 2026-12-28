@@ -296,7 +296,6 @@ public final class ServerSettingsPanel {
         }
         awaitingResponse = false;
         draft.loadSnapshot(snapshotOf(msg), ServerSettingsDraft.ApplyMode.REBUILD);
-        afterDraftRebuilt();
         clearFocus();
     }
 
@@ -309,17 +308,12 @@ public final class ServerSettingsPanel {
                 msg.isRegisteredIdentityContext(), msg.isRegisteredIdentityTool(), values);
     }
 
-    private void afterDraftRebuilt() {
-        syncBoxesFromDraft();
-    }
-
     private void handleSaveResponse(ServerSettingsResponseMessage msg) {
         ServerSettingsDraft.Snapshot snapshot = snapshotOf(msg);
         int result = msg.getResult();
         switch (result) {
             case ServerSettingsService.RESULT_OK_SAVE -> {
                 draft.loadSnapshot(snapshot, ServerSettingsDraft.ApplyMode.REBUILD);
-                afterDraftRebuilt();
                 clearStatusMessages();
                 alertSaved = true;
                 saveUnconfirmed = false;
@@ -332,7 +326,6 @@ public final class ServerSettingsPanel {
             }
             case ServerSettingsService.RESULT_NO_PERMISSION -> {
                 draft.loadSnapshot(snapshot, ServerSettingsDraft.ApplyMode.REBUILD);
-                afterDraftRebuilt();
                 pendingLeaveAction = null;
                 clearStatusMessages();
                 noticeMessage = Component.translatable(PREFIX + "status.permission_changed");
@@ -341,21 +334,18 @@ public final class ServerSettingsPanel {
             }
             case ServerSettingsService.RESULT_VALIDATION_FAILED -> {
                 draft.loadSnapshot(snapshot, ServerSettingsDraft.ApplyMode.PRESERVE_FAILED);
-                afterDraftRebuilt();
                 pendingLeaveAction = null;
                 clearStatusMessages();
                 failureNotice = Component.translatable(PREFIX + "status.validation_failed");
             }
             case ServerSettingsService.RESULT_SAVE_FAILED -> {
                 draft.loadSnapshot(snapshot, ServerSettingsDraft.ApplyMode.PRESERVE_FAILED);
-                afterDraftRebuilt();
                 pendingLeaveAction = null;
                 clearStatusMessages();
                 failureNotice = Component.translatable(PREFIX + "status.save_failed");
             }
             default -> {
                 draft.loadSnapshot(snapshot, ServerSettingsDraft.ApplyMode.PRESERVE_FAILED);
-                afterDraftRebuilt();
                 pendingLeaveAction = null;
                 clearStatusMessages();
                 failureNotice = Component.translatable(PREFIX + "status.save_failed");
@@ -369,14 +359,12 @@ public final class ServerSettingsPanel {
         Object[] authoritative = snapshot.values();
         if (draft.allTargetsMatch(targets, authoritative)) {
             draft.loadSnapshot(snapshot, ServerSettingsDraft.ApplyMode.REBUILD);
-            afterDraftRebuilt();
             clearStatusMessages();
             alertSaved = true;
             saveUnconfirmed = false;
             clearFocus();
         } else {
             draft.loadSnapshot(snapshot, ServerSettingsDraft.ApplyMode.PRESERVE_FAILED);
-            afterDraftRebuilt();
             alertSaved = false;
             failureNotice = null;
             noticeMessage = Component.translatable(PREFIX + "status.unconfirmed");
@@ -401,14 +389,12 @@ public final class ServerSettingsPanel {
             return;
         }
         draft.rebuildFromBaseline();
-        syncBoxesFromDraft();
         clearStatusMessages();
         syncBoxFocus();
     }
 
     void discardForLeave() {
         draft.rebuildFromBaseline();
-        syncBoxesFromDraft();
         clearStatusMessages();
         clearFocus();
     }
@@ -592,6 +578,7 @@ public final class ServerSettingsPanel {
         this.maxScroll = Math.max(0, contentHeight - viewH);
         this.scrollOffset = clampScroll(scrollOffset);
         syncBoxPositions();
+        syncBoxesFromDraft();
         syncBoxFocus();
     }
 
@@ -838,10 +825,22 @@ public final class ServerSettingsPanel {
     /** 定位输入框：文字绘制位置垂直居中，鼠标命中范围保持输入框内缩区域 */
     private void placeInputBox(ServerInputBox box, RowLayout row, int rowTop) {
         int inputY = rowTop + row.inputY;
+        boolean widthChanged = box.getWidth() != row.inputTextBoxW;
         box.setX(row.inputTextBoxX);
         box.setY(rowTop + row.inputTextBoxY);
         box.setWidth(row.inputTextBoxW);
         box.setHitBounds(inputY + 2, row.inputH - 4);
+        if (widthChanged && !box.isFocused()) {
+            normalizeBoxViewStart(box);
+        }
+    }
+
+    /** 未聚焦控件将光标与选区归到文本开头，重算横向显示起点 */
+    private void normalizeBoxViewStart(EditBox box) {
+        suppressBoxEdit = true;
+        box.setCursorPosition(0);
+        box.setHighlightPos(0);
+        suppressBoxEdit = false;
     }
 
     private void syncBoxFocus() {
@@ -863,18 +862,13 @@ public final class ServerSettingsPanel {
 
     private void syncBoxesFromDraft() {
         ensureBoxes();
-        suppressBoxEdit = true;
-        for (ServerSetting setting : ServerSetting.values()) {
-            if (setting.type() == ServerSetting.Type.BOOLEAN) {
+        for (Integer id : rows.keySet()) {
+            ServerSetting setting = ServerSetting.byId(id);
+            if (setting == null || setting.type() == ServerSetting.Type.BOOLEAN) {
                 continue;
             }
-            EditBox box = boxes[setting.id()];
-            String value = draft.raw[setting.id()] == null ? "" : draft.raw[setting.id()];
-            if (!box.getValue().equals(value)) {
-                box.setValue(value);
-            }
+            syncBoxFromDraft(id);
         }
-        suppressBoxEdit = false;
     }
 
     private void syncBoxFromDraft(int id) {
@@ -890,6 +884,10 @@ public final class ServerSettingsPanel {
         suppressBoxEdit = true;
         if (!box.getValue().equals(value)) {
             box.setValue(value);
+            if (!box.isFocused()) {
+                box.setCursorPosition(0);
+                box.setHighlightPos(0);
+            }
         }
         suppressBoxEdit = false;
     }
@@ -1001,9 +999,6 @@ public final class ServerSettingsPanel {
             return;
         }
         draft.resetField(setting);
-        if (setting.type() != ServerSetting.Type.BOOLEAN) {
-            syncBoxFromDraft(setting.id());
-        }
         onDraftEdited();
     }
 
@@ -1048,7 +1043,6 @@ public final class ServerSettingsPanel {
         long value = Math.round(min + fraction * (max - min));
         value = Math.max(min, Math.min(max, value));
         draft.raw[id] = Long.toString(value);
-        syncBoxFromDraft(id);
         onDraftEdited();
     }
 

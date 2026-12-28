@@ -200,9 +200,18 @@ public final class SelfTalkReusePanel {
         this.scrollOffset = 0;
         this.draggingThumb = false;
         this.focusedKey = null;
-        syncBoxFocus();
-        syncBoxValues();
+        clearBoxDisplay();
         sendRequest(true);
+    }
+
+    /** 新会话清空上一会话的控件显示与焦点，不提前填入占位宽度下的文本 */
+    private void clearBoxDisplay() {
+        suppressBoxEdit = true;
+        for (EditBox box : boxes) {
+            box.setValue("");
+            box.setFocused(false);
+        }
+        suppressBoxEdit = false;
     }
 
     /** 允许外部导航前结算仍可提交的个人有效输入并清焦点（不结束会话） */
@@ -314,7 +323,6 @@ public final class SelfTalkReusePanel {
                 drafts[FIELD_CHANCE] = String.valueOf(playerHitChance);
             }
         }
-        syncBoxValues();
     }
 
     // ===== 状态 =====
@@ -467,7 +475,6 @@ public final class SelfTalkReusePanel {
             dirtyField[FIELD_MIN] = false;
             dirtyField[FIELD_CHANCE] = false;
         }
-        syncBoxValues();
         sendSet(ReuseConfigSetMessage.OP_FOLLOW_SERVER, next ? 1 : 0, null);
     }
 
@@ -491,7 +498,6 @@ public final class SelfTalkReusePanel {
         }
         dirtyField[field] = false;
         drafts[field] = String.valueOf(value);
-        syncBoxValues();
         if (value != oldValue) {
             sendSet(field == FIELD_MIN
                     ? ReuseConfigSetMessage.OP_PLAYER_MIN_ELIGIBLE
@@ -513,9 +519,21 @@ public final class SelfTalkReusePanel {
             suppressBoxEdit = true;
             if (!boxes[i].getValue().equals(desired)) {
                 boxes[i].setValue(desired);
+                if (!boxes[i].isFocused()) {
+                    boxes[i].setCursorPosition(0);
+                    boxes[i].setHighlightPos(0);
+                }
             }
             suppressBoxEdit = false;
         }
+    }
+
+    /** 未聚焦控件将光标与选区归到文本开头，重算横向显示起点 */
+    private void normalizeBoxViewStart(EditBox box) {
+        suppressBoxEdit = true;
+        box.setCursorPosition(0);
+        box.setHighlightPos(0);
+        suppressBoxEdit = false;
     }
 
     private void syncBoxFocus() {
@@ -710,16 +728,22 @@ public final class SelfTalkReusePanel {
             if (rg == null) {
                 continue;
             }
+            int targetWidth = Math.max(10, rg.inputW - 4);
+            boolean widthChanged = box.getWidth() != targetWidth;
             box.setX(rg.inputX + 2);
             box.setY(rg.inputY - scrollOffset + 2);
-            box.setWidth(Math.max(10, rg.inputW - 4));
+            box.setWidth(targetWidth);
             box.setVisible(true);
             boolean editable = personalEditable();
             box.setEditable(editable);
             boolean error = rg.errorText != null;
             box.setTextColor(error ? 0xFFFFABA9 : 0xFFFFFFFF);
             box.setTextColorUneditable(0xFF9999AD);
+            if (widthChanged && !box.isFocused()) {
+                normalizeBoxViewStart(box);
+            }
         }
+        syncBoxValues();
         syncBoxFocus();
     }
 
@@ -1082,7 +1106,6 @@ public final class SelfTalkReusePanel {
             return;
         }
         layoutFromCurrent();
-        syncBoxValues();
         boolean hoverEnabled = !modal && insideView(mouseX, mouseY);
         int effMouseX = hoverEnabled ? mouseX : -10000;
         int effMouseY = hoverEnabled ? mouseY : -10000;
@@ -1266,9 +1289,14 @@ public final class SelfTalkReusePanel {
             graphics.fill(rg.inputX + 2, inputY + 2, rg.inputX + rg.inputW - 2, inputY + 3, 0xFF10101B);
         }
         EditBox box = boxes[field];
+        int targetWidth = Math.max(10, rg.inputW - 4);
+        boolean widthChanged = box.getWidth() != targetWidth;
         box.setX(rg.inputX + 2);
         box.setY(inputY + 2);
-        box.setWidth(Math.max(10, rg.inputW - 4));
+        box.setWidth(targetWidth);
+        if (widthChanged && !box.isFocused()) {
+            normalizeBoxViewStart(box);
+        }
         box.setTextColor(error ? 0xFFFFABA9 : 0xFFFFFFFF);
         box.setTextColorUneditable(0xFF9999AD);
         box.render(graphics, editable ? mouseX : -10000, editable ? mouseY : -10000, 0.0F);
