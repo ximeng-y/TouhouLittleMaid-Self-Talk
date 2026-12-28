@@ -32,20 +32,20 @@ A mod that adds **self-talk / welcome greetings / maid-to-maid chats** to [Touho
 ## Installation
 
 1. Install the mod: download the jar for your version (both client and server must install it, using the same platform and version)
-2. Automatic chat is on by default. Updates keep your existing setting. To change it, go to Maid AI settings → Global AI settings → "Maid Self-Talk" → "Enable Automatic Chat". Enable "Maid Inter-Chat" separately on its own settings page.
+2. Automatic chat is on by default, and updates keep your existing setting. To change it, open Maid Settings → Server Settings → "Enable Automatic Chat". Maid Inter-Chat remains off by default and has its own setting.
 
 ## Usage
 
 ### Configuration
 
-Maid AI chat settings → Global AI settings → "Maid Self-Talk":
+Maid Settings → Server Settings:
 
 - **State 1 / State 2**: enable switch, min/max trigger interval (seconds, typed input with range validation), player radius, and self-talk keep count for owner online / offline
 - **Welcome**: the greeting trigger window after the owner logs in
 - **Tool Calls**: off by default; when on, maids may call tools during self-talk / inter-chat
 - **Environment Awareness**: controls whether maids notice nearby deaths, player injuries, their own injuries / burning / drowning, and creatures they kill themselves
 
-Maid AI chat settings → Global AI settings → "Maid Inter-Chat":
+In the "Maid Inter-Chat" section:
 
 - **Basics**: master switch (off by default), min/max trigger interval (seconds), player range (blocks), and maid range (blocks)
 - **Context & chain**: keep rounds (a Q/A counts as one round; only the latest message remains when exceeded), chain probability (chance to continue after each reply), max chain length (hard cap on messages per session, guarding against maxed-out chain probability)

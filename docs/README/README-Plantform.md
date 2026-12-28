@@ -30,20 +30,20 @@
 ## 安装
 
 1. 安装 mod：下载对应版本的 jar（客户端与服务端均需安装，且使用同一平台、同一版本）
-2. 自动聊天默认开启，更新后保留原有设置。可在女仆 AI 设置 → AI 全局设置 →「女仆自言自语」→「启用自动聊天」中调整。「女仆互聊」需在其子页单独启用。
+2. 自动聊天默认开启，更新后保留原有设置。可在「女仆设置」→「服务器设置」中调整「启用自动聊天」。「女仆互聊」仍默认关闭，需单独开启。
 
 ## 使用
 
 ### 配置
 
-女仆 AI 聊天设置 → AI 全局设置 →「女仆自言自语」：
+「女仆设置」→「服务器设置」：
 
 - **状态 1 / 状态 2**：主人在线 / 离线时的开关、最小与最大触发间隔（秒，填入式、带范围校验）、玩家半径、自话保留条数
 - **欢迎语**：主人上线后的打招呼触发窗口
 - **Tool 调用**：默认关闭，开启后允许女仆在自话/互聊中调用工具
 - **环境感知**：控制女仆是否留意附近的死亡、玩家受伤、自身受伤/着火/缺氧，以及自己击杀的生物
 
-女仆 AI 聊天设置 → AI 全局设置 →「女仆互聊」：
+「女仆互聊」设置：
 
 - **基础**：总开关（默认关闭）、最小与最大触发间隔（秒）、玩家距离（格）、女仆间距离（格）
 - **上下文与连续对话**：保留轮数（问/答算一轮，超限后仅保留最近一条消息）、连续概率（每轮回答后按此概率继续）、最大链长（一次互聊的消息条数上限，连续概率拉满时的兜底）
@@ -98,20 +98,20 @@ A mod that adds **self-talk / welcome greetings / maid-to-maid chats** to Touhou
 ## Installation
 
 1. Install the mod: download the jar for your version (both client and server must install it, using the same platform and version)
-2. Automatic chat is on by default. Updates keep your existing setting. To change it, go to Maid AI settings → Global AI settings → "Maid Self-Talk" → "Enable Automatic Chat". Enable "Maid Inter-Chat" separately on its own settings page.
+2. Automatic chat is on by default, and updates keep your existing setting. To change it, open Maid Settings → Server Settings → "Enable Automatic Chat". Maid Inter-Chat remains off by default and has its own setting.
 
 ## Usage
 
 ### Configuration
 
-Maid AI chat settings → Global AI settings → "Maid Self-Talk":
+Maid Settings → Server Settings:
 
 - **State 1 / State 2**: enable switch, min/max trigger interval (seconds, typed input with range validation), player radius, and self-talk keep count for owner online / offline
 - **Welcome**: the greeting trigger window after the owner logs in
 - **Tool Calls**: off by default; when on, maids may call tools during self-talk / inter-chat
 - **Environment Awareness**: controls whether maids notice nearby deaths, player injuries, their own injuries / burning / drowning, and creatures they kill themselves
 
-Maid AI chat settings → Global AI settings → "Maid Inter-Chat":
+In the "Maid Inter-Chat" section:
 
 - **Basics**: master switch (off by default), min/max trigger interval (seconds), player range (blocks), and maid range (blocks)
 - **Context & chain**: keep rounds (a Q/A counts as one round; only the latest message remains when exceeded), chain probability (chance to continue after each reply), max chain length (hard cap on messages per session, guarding against maxed-out chain probability)

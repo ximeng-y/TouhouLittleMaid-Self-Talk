@@ -32,7 +32,7 @@ public final class SelfTalkSettingsBridge {
     }
 
     /**
-     * 设置页浮层打开时拒绝导航，不保存、不切页；否则保存 Prompt 并清焦点。
+     * 设置页存在未处理的改动或确认框时拒绝导航；否则结算玩家编辑并清焦点。
      * 非本模组设置页直接允许导航。
      */
     public static boolean prepareForNavigation(Screen screen) {
