@@ -39,6 +39,7 @@ import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 import org.lwjgl.glfw.GLFW;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -101,6 +102,16 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                            Rect rect) {
     }
 
+    /** 一组开关已发出未回包的查询条目；回包按序到达，逐条配对后决定本次回包能否覆盖本地状态 */
+    private static final class SwitchQuery {
+        final boolean refreshMaid;
+        boolean stale;
+
+        SwitchQuery(boolean refreshMaid) {
+            this.refreshMaid = refreshMaid;
+        }
+    }
+
     private final EntityMaid maid;
     private final Screen parent;
     private final EnvironmentContextPanel environmentContextPanel;
@@ -149,6 +160,11 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     private boolean refreshInterExpected;
     private boolean refreshSleepExpected;
     private boolean refreshToolExpected;
+    /** 各组已发出未回包的查询队列：回包按序与队首配对，避免已作废旧查询消耗新刷新预期 */
+    private final ArrayDeque<SwitchQuery> selfQueries = new ArrayDeque<>();
+    private final ArrayDeque<SwitchQuery> interQueries = new ArrayDeque<>();
+    private final ArrayDeque<SwitchQuery> sleepQueries = new ArrayDeque<>();
+    private final ArrayDeque<SwitchQuery> toolQueries = new ArrayDeque<>();
     private boolean waitingBubblesEnabled = SelfTalkClientConfig.showAutonomousWaitingBubbles();
     private boolean suspendPromptListener;
 
@@ -284,14 +300,14 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         this.reusePanel.setHistoryConfirmedFullSupplier(() -> this.environmentContextPanel.isHistoryConfirmedFull());
         this.serverPanel = new ServerSettingsPanel(font);
         this.promptPlaceholder = Component.translatable(PREFIX + "custom_prompt.placeholder");
-        this.globalPromptBox = createPromptBox(true);
-        this.maidPromptBox = createPromptBox(false);
+        this.globalPromptBox = createPromptBox(true, font, 160);
+        this.maidPromptBox = createPromptBox(false, font, 160);
     }
 
-    /** 创建一只按当前宽度换行的 Prompt 输入框；早期回包也可先落到占位控件上 */
-    private GuardedMultiLineEditBox createPromptBox(boolean global) {
+    /** 创建一只按指定外宽换行的 Prompt 输入框；显式传入字体，避免构造期 Screen.font 尚未赋值 */
+    private GuardedMultiLineEditBox createPromptBox(boolean global, Font font, int width) {
         GuardedMultiLineEditBox box = new GuardedMultiLineEditBox(
-                font, 0, -2000, 160, PROMPT_BOX_HEIGHT, promptPlaceholder);
+                font, 0, -2000, width, PROMPT_BOX_HEIGHT, promptPlaceholder);
         box.setCharacterLimit(PROMPT_MAX_LENGTH);
         box.setValueListener(value -> {
             if (!suspendPromptListener) {
@@ -350,11 +366,11 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         if (maidUuid == null) {
             return;
         }
-        SelfTalkPackets.CHANNEL.sendToServer(new SelfTalkConfigRequestMessage(maidUuid));
-        SelfTalkPackets.CHANNEL.sendToServer(new InterChatConfigRequestMessage(maidUuid));
-        SelfTalkPackets.CHANNEL.sendToServer(new SleepQuietConfigRequestMessage(maidUuid));
+        sendSelfRequest(false);
+        sendInterRequest(false);
+        sendSleepRequest(false);
         SelfTalkPackets.CHANNEL.sendToServer(new CustomPromptConfigRequestMessage(maidUuid));
-        SelfTalkPackets.CHANNEL.sendToServer(new ToolConfigRequestMessage(maidUuid));
+        sendToolRequest(false);
     }
 
     private void sendMissingPlayerRequests() {
@@ -366,20 +382,87 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
             return;
         }
         if (!selfLoaded) {
-            SelfTalkPackets.CHANNEL.sendToServer(new SelfTalkConfigRequestMessage(maidUuid));
+            sendSelfRequest(false);
         }
         if (!interLoaded) {
-            SelfTalkPackets.CHANNEL.sendToServer(new InterChatConfigRequestMessage(maidUuid));
+            sendInterRequest(false);
         }
         if (!sleepLoaded) {
-            SelfTalkPackets.CHANNEL.sendToServer(new SleepQuietConfigRequestMessage(maidUuid));
+            sendSleepRequest(false);
         }
         if (!promptLoaded) {
             SelfTalkPackets.CHANNEL.sendToServer(new CustomPromptConfigRequestMessage(maidUuid));
         }
         if (!toolLoaded) {
-            SelfTalkPackets.CHANNEL.sendToServer(new ToolConfigRequestMessage(maidUuid));
+            sendToolRequest(false);
         }
+    }
+
+    private void sendSelfRequest(boolean refreshMaid) {
+        if (maid == null) {
+            return;
+        }
+        selfQueries.add(new SwitchQuery(refreshMaid));
+        SelfTalkPackets.CHANNEL.sendToServer(new SelfTalkConfigRequestMessage(maid.getUUID()));
+    }
+
+    private void sendInterRequest(boolean refreshMaid) {
+        if (maid == null) {
+            return;
+        }
+        interQueries.add(new SwitchQuery(refreshMaid));
+        SelfTalkPackets.CHANNEL.sendToServer(new InterChatConfigRequestMessage(maid.getUUID()));
+    }
+
+    private void sendSleepRequest(boolean refreshMaid) {
+        if (maid == null) {
+            return;
+        }
+        sleepQueries.add(new SwitchQuery(refreshMaid));
+        SelfTalkPackets.CHANNEL.sendToServer(new SleepQuietConfigRequestMessage(maid.getUUID()));
+    }
+
+    private void sendToolRequest(boolean refreshMaid) {
+        if (maid == null) {
+            return;
+        }
+        toolQueries.add(new SwitchQuery(refreshMaid));
+        SelfTalkPackets.CHANNEL.sendToServer(new ToolConfigRequestMessage(maid.getUUID()));
+    }
+
+    /** 单只编辑或再次切换全局前，把本组在途的刷新查询标为作废，其回包只出队不覆盖状态 */
+    private static void invalidatePendingRefreshes(ArrayDeque<SwitchQuery> queries) {
+        for (SwitchQuery query : queries) {
+            if (query.refreshMaid) {
+                query.stale = true;
+            }
+        }
+    }
+
+    /** 重查五组前作废全部在途查询，迟到旧回包不覆盖重查后的状态 */
+    private static void invalidateAllPendingQueries(ArrayDeque<SwitchQuery> queries) {
+        for (SwitchQuery query : queries) {
+            query.stale = true;
+        }
+    }
+
+    /**
+     * 同组查询回包按发出顺序到达，优先与队首在途查询配对后决定是否接受本次回包。
+     * 已作废查询的回包不消耗新查询的刷新预期；队列为空时退回原 dirty/预期守卫。
+     */
+    private static boolean acceptSwitchResponse(ArrayDeque<SwitchQuery> queries, boolean dirty, boolean refreshExpected,
+                                                boolean localGlobal, boolean responseGlobal) {
+        if (!queries.isEmpty()) {
+            SwitchQuery query = queries.poll();
+            if (query.stale) {
+                return false;
+            }
+            if (query.refreshMaid) {
+                return refreshExpected && localGlobal == responseGlobal;
+            }
+            return !dirty;
+        }
+        return !dirty || (refreshExpected && localGlobal == responseGlobal);
     }
 
     private void startInfoQuery() {
@@ -424,6 +507,10 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         refreshInterExpected = false;
         refreshSleepExpected = false;
         refreshToolExpected = false;
+        invalidateAllPendingQueries(selfQueries);
+        invalidateAllPendingQueries(interQueries);
+        invalidateAllPendingQueries(sleepQueries);
+        invalidateAllPendingQueries(toolQueries);
         sendAllPlayerRequests();
         playerRetryTicks = 0;
     }
@@ -432,7 +519,8 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
 
     public void applyResponse(boolean adminEnabled, boolean globalEnabled, boolean maidEnabled) {
         this.adminEnabled = adminEnabled;
-        boolean accept = !dirtySelf || (refreshSelfExpected && this.globalEnabled == globalEnabled);
+        boolean accept = acceptSwitchResponse(selfQueries, dirtySelf, refreshSelfExpected,
+                this.globalEnabled, globalEnabled);
         if (accept) {
             this.globalEnabled = globalEnabled;
             this.maidEnabled = maidEnabled;
@@ -443,7 +531,8 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
 
     public void applyInterChatResponse(boolean adminEnabled, boolean globalEnabled, boolean maidEnabled) {
         this.adminEnabled = adminEnabled;
-        boolean accept = !dirtyInter || (refreshInterExpected && this.interGlobalEnabled == globalEnabled);
+        boolean accept = acceptSwitchResponse(interQueries, dirtyInter, refreshInterExpected,
+                this.interGlobalEnabled, globalEnabled);
         if (accept) {
             this.interGlobalEnabled = globalEnabled;
             this.interMaidEnabled = maidEnabled;
@@ -453,7 +542,8 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     }
 
     public void applySleepQuietResponse(boolean globalEnabled, boolean maidEnabled) {
-        boolean accept = !dirtySleep || (refreshSleepExpected && this.sleepGlobalEnabled == globalEnabled);
+        boolean accept = acceptSwitchResponse(sleepQueries, dirtySleep, refreshSleepExpected,
+                this.sleepGlobalEnabled, globalEnabled);
         if (accept) {
             this.sleepGlobalEnabled = globalEnabled;
             this.sleepMaidEnabled = maidEnabled;
@@ -491,7 +581,8 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
 
     public void applyToolResponse(boolean toolAdminEnabled, boolean globalEnabled, boolean maidEnabled) {
         this.toolFeatureEnabled = toolAdminEnabled;
-        boolean accept = !dirtyTool || (refreshToolExpected && this.toolGlobalEnabled == globalEnabled);
+        boolean accept = acceptSwitchResponse(toolQueries, dirtyTool, refreshToolExpected,
+                this.toolGlobalEnabled, globalEnabled);
         if (accept) {
             this.toolGlobalEnabled = globalEnabled;
             this.toolMaidEnabled = maidEnabled;
@@ -562,10 +653,11 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         globalEnabled = next;
         dirtySelf = true;
         refreshSelfExpected = false;
+        invalidatePendingRefreshes(selfQueries);
         if (!next) {
             maidEnabled = false;
         } else if (connected() && maid != null) {
-            SelfTalkPackets.CHANNEL.sendToServer(new SelfTalkConfigRequestMessage(maid.getUUID()));
+            sendSelfRequest(true);
             refreshSelfExpected = true;
         }
     }
@@ -580,6 +672,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         maidEnabled = next;
         dirtySelf = true;
         refreshSelfExpected = false;
+        invalidatePendingRefreshes(selfQueries);
     }
 
     private void toggleInterGlobal() {
@@ -591,10 +684,11 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         interGlobalEnabled = next;
         dirtyInter = true;
         refreshInterExpected = false;
+        invalidatePendingRefreshes(interQueries);
         if (!next) {
             interMaidEnabled = false;
         } else if (connected() && maid != null) {
-            SelfTalkPackets.CHANNEL.sendToServer(new InterChatConfigRequestMessage(maid.getUUID()));
+            sendInterRequest(true);
             refreshInterExpected = true;
         }
     }
@@ -609,6 +703,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         interMaidEnabled = next;
         dirtyInter = true;
         refreshInterExpected = false;
+        invalidatePendingRefreshes(interQueries);
     }
 
     private void toggleSleepGlobal() {
@@ -620,10 +715,11 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         sleepGlobalEnabled = next;
         dirtySleep = true;
         refreshSleepExpected = false;
+        invalidatePendingRefreshes(sleepQueries);
         if (next) {
             sleepMaidEnabled = true;
         } else if (connected() && maid != null) {
-            SelfTalkPackets.CHANNEL.sendToServer(new SleepQuietConfigRequestMessage(maid.getUUID()));
+            sendSleepRequest(true);
             refreshSleepExpected = true;
         }
     }
@@ -638,6 +734,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         sleepMaidEnabled = next;
         dirtySleep = true;
         refreshSleepExpected = false;
+        invalidatePendingRefreshes(sleepQueries);
     }
 
     private void toggleToolGlobal() {
@@ -649,9 +746,10 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         toolGlobalEnabled = next;
         dirtyTool = true;
         refreshToolExpected = false;
+        invalidatePendingRefreshes(toolQueries);
         if (next) {
             if (connected() && maid != null) {
-                SelfTalkPackets.CHANNEL.sendToServer(new ToolConfigRequestMessage(maid.getUUID()));
+                sendToolRequest(true);
                 refreshToolExpected = true;
             }
         } else {
@@ -668,6 +766,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         toolMaidEnabled = next;
         dirtyTool = true;
         refreshToolExpected = false;
+        invalidatePendingRefreshes(toolQueries);
     }
 
     private void toggleWaitingBubbles() {
@@ -1292,10 +1391,9 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
                 && (global ? "prompt.global" : "prompt.maid").equals(focusedKey) && editable;
         boolean previousSuspend = suspendPromptListener;
         suspendPromptListener = true;
-        GuardedMultiLineEditBox box = createPromptBox(global);
+        GuardedMultiLineEditBox box = createPromptBox(global, this.font, width);
         box.setX(old.getX());
         box.setY(old.getY());
-        box.setWidth(width);
         box.setValue(value);
         MultilineTextField newField = ((MultiLineEditBoxAccessor) box).maid_self_talk$textField();
         newField.setSelecting(false);
