@@ -32,7 +32,7 @@ public final class SelfTalkClientConfig {
         return SHOW_AUTONOMOUS_WAITING_BUBBLES.get();
     }
 
-    /** 设置并立即保存（设置界面按钮点击时调用，与 Cloth Config 的 set+save 持久化方式一致） */
+    /** 设置并立即保存（设置界面「显示思考气泡」开关点击时调用） */
     public static void setShowAutonomousWaitingBubbles(boolean value) {
         SHOW_AUTONOMOUS_WAITING_BUBBLES.set(value);
         SHOW_AUTONOMOUS_WAITING_BUBBLES.save();
