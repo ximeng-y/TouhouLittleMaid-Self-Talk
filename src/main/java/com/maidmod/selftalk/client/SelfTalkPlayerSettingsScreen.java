@@ -167,6 +167,11 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
     private boolean refreshInterLenient;
     private boolean refreshSleepLenient;
     private boolean refreshToolLenient;
+    /** 本组发生过超时清理后残留迟到回包可能持续打乱队首配对，此后的刷新轮沿用放宽接受 */
+    private boolean refreshSelfDesynced;
+    private boolean refreshInterDesynced;
+    private boolean refreshSleepDesynced;
+    private boolean refreshToolDesynced;
     /** 各组已发出未回包的查询队列：回包按序与队首配对，避免已作废旧查询消耗新刷新预期 */
     private final ArrayDeque<SwitchQuery> selfQueries = new ArrayDeque<>();
     private final ArrayDeque<SwitchQuery> interQueries = new ArrayDeque<>();
@@ -471,36 +476,48 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
      */
     private void tickSwitchQueryTimeouts() {
         switchQueryTick++;
-        if (pruneExpiredSwitchQueries(selfQueries) && selfLoaded) {
-            if (refreshSelfExpected) {
-                refreshSelfLenient = true;
-                sendSelfRequest(true);
-            } else if (!dirtySelf) {
-                sendSelfRequest(false);
+        if (pruneExpiredSwitchQueries(selfQueries)) {
+            refreshSelfDesynced = true;
+            if (selfLoaded) {
+                if (refreshSelfExpected) {
+                    refreshSelfLenient = true;
+                    sendSelfRequest(true);
+                } else if (!dirtySelf) {
+                    sendSelfRequest(false);
+                }
             }
         }
-        if (pruneExpiredSwitchQueries(interQueries) && interLoaded) {
-            if (refreshInterExpected) {
-                refreshInterLenient = true;
-                sendInterRequest(true);
-            } else if (!dirtyInter) {
-                sendInterRequest(false);
+        if (pruneExpiredSwitchQueries(interQueries)) {
+            refreshInterDesynced = true;
+            if (interLoaded) {
+                if (refreshInterExpected) {
+                    refreshInterLenient = true;
+                    sendInterRequest(true);
+                } else if (!dirtyInter) {
+                    sendInterRequest(false);
+                }
             }
         }
-        if (pruneExpiredSwitchQueries(sleepQueries) && sleepLoaded) {
-            if (refreshSleepExpected) {
-                refreshSleepLenient = true;
-                sendSleepRequest(true);
-            } else if (!dirtySleep) {
-                sendSleepRequest(false);
+        if (pruneExpiredSwitchQueries(sleepQueries)) {
+            refreshSleepDesynced = true;
+            if (sleepLoaded) {
+                if (refreshSleepExpected) {
+                    refreshSleepLenient = true;
+                    sendSleepRequest(true);
+                } else if (!dirtySleep) {
+                    sendSleepRequest(false);
+                }
             }
         }
-        if (pruneExpiredSwitchQueries(toolQueries) && toolLoaded) {
-            if (refreshToolExpected) {
-                refreshToolLenient = true;
-                sendToolRequest(true);
-            } else if (!dirtyTool) {
-                sendToolRequest(false);
+        if (pruneExpiredSwitchQueries(toolQueries)) {
+            refreshToolDesynced = true;
+            if (toolLoaded) {
+                if (refreshToolExpected) {
+                    refreshToolLenient = true;
+                    sendToolRequest(true);
+                } else if (!dirtyTool) {
+                    sendToolRequest(false);
+                }
             }
         }
     }
@@ -738,6 +755,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         } else if (connected() && maid != null) {
             sendSelfRequest(true);
             refreshSelfExpected = true;
+            refreshSelfLenient = refreshSelfDesynced;
         }
     }
 
@@ -771,6 +789,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         } else if (connected() && maid != null) {
             sendInterRequest(true);
             refreshInterExpected = true;
+            refreshInterLenient = refreshInterDesynced;
         }
     }
 
@@ -804,6 +823,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
         } else if (connected() && maid != null) {
             sendSleepRequest(true);
             refreshSleepExpected = true;
+            refreshSleepLenient = refreshSleepDesynced;
         }
     }
 
@@ -836,6 +856,7 @@ public class SelfTalkPlayerSettingsScreen extends Screen {
             if (connected() && maid != null) {
                 sendToolRequest(true);
                 refreshToolExpected = true;
+                refreshToolLenient = refreshToolDesynced;
             }
         } else {
             toolMaidEnabled = false;
