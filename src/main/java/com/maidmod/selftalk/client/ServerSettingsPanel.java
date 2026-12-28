@@ -130,16 +130,21 @@ public final class ServerSettingsPanel {
 
     // ===== 输入与焦点 =====
     private String focusedKey;
-    private final ServerInputBox[] boxes = new ServerInputBox[ServerSetting.COUNT];
+    private final SettingsInputBox[] boxes = new SettingsInputBox[ServerSetting.COUNT];
     /** ID 0 是布尔开关没有输入框，不能用 boxes[0] 判断是否已创建 */
     private boolean boxesReady;
     private boolean suppressBoxEdit;
     private int draggingSliderId = -1;
+    private double sliderDragGrabX;
+    private double sliderDragPressX;
+    /** 按住手柄时记录原始草稿；点轨道跳转时不记录 */
+    private String sliderDragOriginalRaw;
 
     private static final int ROW_BASE_HEIGHT = 30;
     private static final int CTRL_HEIGHT = 20;
     private static final int RESET_SIZE = 20;
     private static final int SCROLL_STEP = 48;
+    private static final int SLIDER_THUMB_WIDTH = 6;
 
     public ServerSettingsPanel(Font font) {
         this.font = font;
@@ -196,7 +201,7 @@ public final class ServerSettingsPanel {
         this.failureNotice = null;
         this.scrollOffset = 0;
         this.draggingThumb = false;
-        this.draggingSliderId = -1;
+        clearSliderDrag();
         this.focusedKey = null;
         // 全新草稿：清空上一会话
         resetDraftFields();
@@ -212,7 +217,7 @@ public final class ServerSettingsPanel {
         this.reconcileOnly = false;
         this.pendingLeaveAction = null;
         this.draggingThumb = false;
-        this.draggingSliderId = -1;
+        clearSliderDrag();
         clearFocus();
     }
 
@@ -781,18 +786,16 @@ public final class ServerSettingsPanel {
                 continue;
             }
             int id = setting.id();
-            ServerInputBox box = new ServerInputBox(font);
+            SettingsInputBox box = new SettingsInputBox(font);
             box.setBordered(false);
             box.setMaxLength(setting.type() == ServerSetting.Type.STRING
                     ? ServerSetting.MAX_TEXT_LENGTH : 16);
             box.setTextColor(0xFFFFFFFF);
             box.setTextColorUneditable(0xFF9999AD);
             box.setResponder(text -> {
-                if (suppressBoxEdit) {
-                    return;
+                if (syncBoxTextToDraft(id)) {
+                    onDraftEdited();
                 }
-                draft.raw[id] = text;
-                onDraftEdited();
             });
             boxes[id] = box;
         }
@@ -805,7 +808,7 @@ public final class ServerSettingsPanel {
             if (setting.type() == ServerSetting.Type.BOOLEAN) {
                 continue;
             }
-            ServerInputBox box = boxes[setting.id()];
+            SettingsInputBox box = boxes[setting.id()];
             RowLayout row = rows.get(setting.id());
             if (row == null) {
                 box.setVisible(false);
@@ -822,7 +825,7 @@ public final class ServerSettingsPanel {
     }
 
     /** 定位输入框：文字绘制位置垂直居中，鼠标命中范围保持输入框内缩区域 */
-    private void placeInputBox(ServerInputBox box, RowLayout row, int rowTop) {
+    private void placeInputBox(SettingsInputBox box, RowLayout row, int rowTop) {
         int inputY = rowTop + row.inputY;
         boolean widthChanged = box.getWidth() != row.inputTextBoxW;
         box.setX(row.inputTextBoxX);
@@ -836,10 +839,11 @@ public final class ServerSettingsPanel {
 
     /** 未聚焦控件将光标与选区归到文本开头，重算横向显示起点 */
     private void normalizeBoxViewStart(EditBox box) {
+        boolean previousSuppress = suppressBoxEdit;
         suppressBoxEdit = true;
         box.setCursorPosition(0);
         box.setHighlightPos(0);
-        suppressBoxEdit = false;
+        suppressBoxEdit = previousSuppress;
     }
 
     private void syncBoxFocus() {
@@ -880,15 +884,21 @@ public final class ServerSettingsPanel {
             return;
         }
         String value = draft.raw[id] == null ? "" : draft.raw[id];
-        suppressBoxEdit = true;
-        if (!box.getValue().equals(value)) {
-            box.setValue(value);
-            if (!box.isFocused()) {
-                box.setCursorPosition(0);
-                box.setHighlightPos(0);
-            }
+        if (box.getValue().equals(value)) {
+            // 同值不回填、不改容量，也不动编辑中的光标与选区
+            return;
         }
-        suppressBoxEdit = false;
+        boolean previousSuppress = suppressBoxEdit;
+        suppressBoxEdit = true;
+        if (setting.type() == ServerSetting.Type.DOUBLE) {
+            box.setMaxLength(Math.max(16, value.length()));
+        }
+        box.setValue(value);
+        if (!box.isFocused()) {
+            box.setCursorPosition(0);
+            box.setHighlightPos(0);
+        }
+        suppressBoxEdit = previousSuppress;
     }
 
     private int screenY(RowLayout row) {
@@ -982,15 +992,31 @@ public final class ServerSettingsPanel {
     }
 
     private void onTextBoxChanged(int id) {
-        if (!canEditNow()) {
-            return;
+        if (syncBoxTextToDraft(id)) {
+            onDraftEdited();
+        }
+    }
+
+    /** 仅真实文本变化且可编辑时回写草稿；程序化同步与光标移动不回写 */
+    private boolean syncBoxTextToDraft(int id) {
+        if (suppressBoxEdit || !canEditNow()) {
+            return false;
         }
         EditBox box = boxes[id];
         if (box == null) {
-            return;
+            return false;
         }
-        draft.raw[id] = box.getValue();
-        onDraftEdited();
+        ServerSetting setting = ServerSetting.byId(id);
+        if (setting == null || setting.type() == ServerSetting.Type.BOOLEAN) {
+            return false;
+        }
+        String text = box.getValue();
+        String raw = draft.raw[id] == null ? "" : draft.raw[id];
+        if (text.equals(raw)) {
+            return false;
+        }
+        draft.raw[id] = text;
+        return true;
     }
 
     private void resetField(ServerSetting setting) {
@@ -1026,6 +1052,32 @@ public final class ServerSettingsPanel {
         return canEditNow() && !isFieldDefaultAndValid(setting);
     }
 
+    /** 当前草稿在滑轨上的比例；非法值按原规则显示在下限 */
+    private double sliderFraction(RowLayout row, int id) {
+        ServerSetting setting = row.setting;
+        Object parsed = draft.parseText(setting, draft.raw[id]);
+        long min = (long) Math.ceil(setting.min());
+        long max = (long) Math.floor(setting.max());
+        double value = min;
+        if (parsed instanceof Number number) {
+            value = Math.max(min, Math.min(max, number.doubleValue()));
+        }
+        return max > min ? (value - min) / (double) (max - min) : 0.0D;
+    }
+
+    /** 手柄左端绘制位置；绘制、命中与反算共用同一行程 */
+    private int sliderThumbX(RowLayout row, int id) {
+        int travel = Math.max(0, row.sliderW - SLIDER_THUMB_WIDTH);
+        return row.sliderX + (int) Math.round(sliderFraction(row, id) * travel);
+    }
+
+    private void clearSliderDrag() {
+        draggingSliderId = -1;
+        sliderDragGrabX = 0.0D;
+        sliderDragPressX = 0.0D;
+        sliderDragOriginalRaw = null;
+    }
+
     private void updateFromSlider(int id, double mouseX) {
         if (!canEditNow()) {
             return;
@@ -1035,13 +1087,29 @@ public final class ServerSettingsPanel {
         if (setting == null || row == null || row.sliderW <= 0) {
             return;
         }
-        double fraction = (mouseX - row.sliderX) / (double) row.sliderW;
-        fraction = Math.max(0.0D, Math.min(1.0D, fraction));
-        long min = (long) Math.ceil(setting.min());
-        long max = (long) Math.floor(setting.max());
-        long value = Math.round(min + fraction * (max - min));
-        value = Math.max(min, Math.min(max, value));
-        draft.raw[id] = Long.toString(value);
+        int travel = row.sliderW - SLIDER_THUMB_WIDTH;
+        if (travel <= 0) {
+            return;
+        }
+        String nextRaw;
+        if (sliderDragOriginalRaw != null && mouseX == sliderDragPressX) {
+            // 回到按下的横坐标时保留原始草稿，避免像素量化损失
+            nextRaw = sliderDragOriginalRaw;
+        } else {
+            double thumbLeft = mouseX - sliderDragGrabX;
+            double fraction = (thumbLeft - row.sliderX) / (double) travel;
+            fraction = Math.max(0.0D, Math.min(1.0D, fraction));
+            long min = (long) Math.ceil(setting.min());
+            long max = (long) Math.floor(setting.max());
+            long value = Math.round(min + fraction * (max - min));
+            value = Math.max(min, Math.min(max, value));
+            nextRaw = Long.toString(value);
+        }
+        String current = draft.raw[id];
+        if (nextRaw == null ? current == null : nextRaw.equals(current)) {
+            return;
+        }
+        draft.raw[id] = nextRaw;
         onDraftEdited();
     }
 
@@ -1112,7 +1180,7 @@ public final class ServerSettingsPanel {
 
     void clearFocus() {
         focusedKey = null;
-        draggingSliderId = -1;
+        clearSliderDrag();
         if (boxesReady) {
             for (ServerSetting setting : ServerSetting.values()) {
                 if (setting.type() != ServerSetting.Type.BOOLEAN) {
@@ -1362,8 +1430,21 @@ public final class ServerSettingsPanel {
                     && mouseY >= sTop && mouseY < sBottom) {
                 if (canEditControl()) {
                     setFocusKey(sliderKey(id), false);
-                    draggingSliderId = id;
-                    updateFromSlider(id, mouseX);
+                    int thumbX = sliderThumbX(row, id);
+                    if (mouseX >= thumbX && mouseX < thumbX + SLIDER_THUMB_WIDTH) {
+                        // 按住手柄只取得拖动权，横向拖动后才写值
+                        draggingSliderId = id;
+                        sliderDragGrabX = mouseX - thumbX;
+                        sliderDragPressX = mouseX;
+                        sliderDragOriginalRaw = draft.raw[id];
+                    } else {
+                        // 点手柄外轨道：按手柄中心对准点击处立即跳转，后续沿用该抓取方式
+                        draggingSliderId = id;
+                        sliderDragGrabX = SLIDER_THUMB_WIDTH / 2.0D;
+                        sliderDragPressX = mouseX;
+                        sliderDragOriginalRaw = null;
+                        updateFromSlider(id, mouseX);
+                    }
                 }
                 return true;
             }
@@ -1390,14 +1471,14 @@ public final class ServerSettingsPanel {
         if (!sessionOpen) {
             return false;
         }
-        draggingThumb = false;
-        if (draggingSliderId >= 0) {
-            draggingSliderId = -1;
-        }
-        if (isTextFocus()) {
-            int id = keyId(focusedKey);
-            if (id >= 0 && boxes[id] != null) {
-                boxes[id].mouseReleased(mouseX, mouseY, button);
+        if (button == 0) {
+            draggingThumb = false;
+            clearSliderDrag();
+            if (isTextFocus()) {
+                int id = keyId(focusedKey);
+                if (id >= 0 && boxes[id] != null) {
+                    boxes[id].mouseReleased(mouseX, mouseY, button);
+                }
             }
         }
         return insideView(mouseX, mouseY);
@@ -1406,6 +1487,9 @@ public final class ServerSettingsPanel {
     boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
         if (!sessionOpen) {
             return false;
+        }
+        if (button != 0) {
+            return true;
         }
         ensureLayout();
         if (draggingThumb) {
@@ -1619,16 +1703,9 @@ public final class ServerSettingsPanel {
             int trackColor = editable ? 0xFF191921 : 0xFF23232C;
             int fillColor = !editable ? 0xFF55545F : (hovered || focused ? 0xFFD6BCFF : 0xFFB99DE9);
             graphics.fill(sliderX, centerY - 2, sliderX + sliderW, centerY + 2, trackColor);
-            Object parsed = draft.parseText(setting, draft.raw[id]);
-            long min = (long) Math.ceil(setting.min());
-            long max = (long) Math.floor(setting.max());
-            double value = min;
-            if (parsed instanceof Number number) {
-                value = Math.max(min, Math.min(max, number.doubleValue()));
-            }
-            double fraction = max > min ? (value - min) / (double) (max - min) : 0.0D;
-            int thumbW = 6;
-            int thumbX = sliderX + (int) Math.round(fraction * (sliderW - thumbW));
+            double fraction = sliderFraction(row, id);
+            int thumbW = SLIDER_THUMB_WIDTH;
+            int thumbX = sliderThumbX(row, id);
             if (fraction > 0.0D) {
                 graphics.fill(sliderX, centerY - 1, thumbX + thumbW / 2, centerY + 1, fillColor);
             }
@@ -1659,7 +1736,7 @@ public final class ServerSettingsPanel {
         if (editable) {
             graphics.fill(inputX + 2, inputY + 2, inputX + inputW - 2, inputY + 3, 0xFF10101B);
         }
-        ServerInputBox box = boxes[id];
+        SettingsInputBox box = boxes[id];
         if (box != null) {
             placeInputBox(box, row, rowTop);
             box.setTextColor(error ? 0xFFFFABA9 : 0xFFFFFFFF);
@@ -1828,31 +1905,6 @@ public final class ServerSettingsPanel {
         Component text;
         int color;
         RowLayout row;
-    }
-
-    /**
-     * 服务端设置输入框：文字从框自身 Y 起绘制，原版点击判定也直接使用该坐标。
-     * 文字垂直居中会让框体 Y 下移，因此把鼠标命中范围单独保存，避免上方区域失去定位能力。
-     */
-    private static final class ServerInputBox extends EditBox {
-        private int hitY = -1000;
-        private int hitHeight;
-
-        ServerInputBox(Font font) {
-            super(font, 0, -1000, 10, 16, Component.empty());
-        }
-
-        void setHitBounds(int hitY, int hitHeight) {
-            this.hitY = hitY;
-            this.hitHeight = Math.max(0, hitHeight);
-        }
-
-        @Override
-        protected boolean clicked(double mouseX, double mouseY) {
-            return this.active && this.visible
-                    && mouseX >= getX() && mouseX < getX() + getWidth()
-                    && mouseY >= hitY && mouseY < hitY + hitHeight;
-        }
     }
 
     private static final class RowLayout {
