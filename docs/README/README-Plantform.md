@@ -9,12 +9,14 @@
 - **女仆互相对话**：女仆会随机地与其附近的女仆聊天
 - **无人设不说话**：无人设的女仆不触发、不自动生成，避免自动生成人设带来的 token 消耗
 - **结构化人设**：人设页支持整段与结构化两种模式；结构化模式分为身份、性格、背景、爱好四栏，支持按情景需要选择性注入人设
-- **历史有上限**：自话记录超过配置的条数上限时，自动遗忘旧的、只保留最近一次，防止上下文膨胀
+- **上下文控制**：自言自语记录超过配置的条数上限时，聊天只参考最近一次，防止上下文膨胀。聊天界面中的旧记录仍会保留
 - **随机注入游戏情境**：随机注入位置 / 附近实体 / 装备等情境信息，提高自话随机性
 - **环境感知**：女仆会留意附近的死亡、玩家受伤、自身受伤/着火/缺氧，以及自己的神龛复活与击杀，并带入下一次自言自语或互聊
+- **偷听玩家聊天**：女仆有机会记住附近玩家说过的话，并在以后的聊天中提起
 - **自定义 Prompt**：可为自己的女仆自定义触发自言自语/互聊时的提示词，支持全部女仆设置与单只女仆独立设置
 - **Tool 调用**：默认关闭，开启后，女仆可能在自言自语/互聊中自行切换状态、获取环境信息等。**会带来额外的token消耗**
-- **玩家单独开关**：每个玩家可单独开关女仆的自言自语与互聊；房主可控制总开关
+- **暂停与恢复主动发言**：女仆可通过工具暂时保持安静，也能提前恢复发言，期间仍可回应主人
+- **玩家单独开关**：每个玩家可单独开关女仆的自言自语与互聊；房主和服务器管理员可在「服务器设置」中控制总开关
 - **触发冷却**：可配置的随机触发间隔区间
 - **睡觉时安静**：允许让女仆睡觉时保持安静，不触发自言自语/互聊
 - **聊天可见**：自话与互聊对附近玩家可见
@@ -36,12 +38,14 @@
 
 ### 配置
 
-「女仆设置」→「服务器设置」：
+管理员可在「女仆设置」→「服务器设置」中调整全局配置：
 
 - **状态 1 / 状态 2**：主人在线 / 离线时的开关、最小与最大触发间隔（秒，填入式、带范围校验）、玩家半径、自话保留条数
 - **欢迎语**：主人上线后的打招呼触发窗口
 - **Tool 调用**：默认关闭，开启后允许女仆在自话/互聊中调用工具
 - **环境感知**：控制女仆是否留意附近的死亡、玩家受伤、自身受伤/着火/缺氧，以及自己击杀的生物
+- **偷听玩家聊天**：默认开启，可调整偷听范围和概率
+- **暂停与恢复主动发言**：默认开启，允许女仆主动决定沉默一段时间
 
 「女仆互聊」设置：
 
@@ -77,12 +81,14 @@ A mod that adds **self-talk / welcome greetings / maid-to-maid chats** to Touhou
 - **Maid-to-maid chat**: A maid will randomly strike up a conversation with maids near her
 - **No persona, no talking**: Maids without a persona never trigger and none is auto-generated, avoiding the token cost of auto-generating a persona
 - **Structured persona**: The persona page supports whole persona and structured persona modes; the structured mode has four sections (identity, personality, background, hobbies) and can selectively inject persona sections as the situation requires
-- **Bounded history**: When self-talk history exceeds the configured limit, old entries are forgotten and only the latest one is kept, preventing context bloat
+- **Context control**: When self-talk history exceeds the configured limit, the maid only refers to the latest entry to keep the context from growing too large. Earlier entries remain visible in chat
 - **Random in-game context**: Randomly injects context such as location / nearby entities / equipment to make self-talk more varied
 - **Environment awareness**: Maids notice nearby deaths, player injuries, their own injuries / burning / drowning, and their own shrine revivals and kills, and bring them into the next self-talk or inter-chat
+- **Overhearing player chat**: Maids may remember what nearby players said and bring it up in later chats
 - **Custom Prompt**: Customize the prompts used for self-talk / maid-to-maid chats for your own maids; supports both an all-maids setting and independent per-maid settings
 - **Tool calls**: Off by default. When enabled, maids may switch states, fetch environment info, etc. on their own during self-talk / maid-to-maid chats. **Incurs extra token cost**
-- **Per-player switch**: Each player can toggle self-talk and maid-to-maid chat for individual maids; the host controls the master switch
+- **Pause and resume automatic chat**: Maids can use tools to stay quiet for a while and resume early. They can still reply to their owner while paused
+- **Per-player switch**: Each player can toggle self-talk and maid-to-maid chat for individual maids; hosts and server administrators can control the master switch in Server Settings
 - **Trigger cooldown**: A configurable random interval range between triggers
 - **Quiet while sleeping**: Allows maids to stay quiet while sleeping — self-talk and inter-chat won't trigger while they sleep
 - **Visible in chat**: Self-talk and maid-to-maid chats are visible to nearby players
@@ -104,12 +110,14 @@ A mod that adds **self-talk / welcome greetings / maid-to-maid chats** to Touhou
 
 ### Configuration
 
-Maid Settings → Server Settings:
+Administrators can configure global settings in Maid Settings → Server Settings:
 
 - **State 1 / State 2**: enable switch, min/max trigger interval (seconds, typed input with range validation), player radius, and self-talk keep count for owner online / offline
 - **Welcome**: the greeting trigger window after the owner logs in
 - **Tool Calls**: off by default; when on, maids may call tools during self-talk / inter-chat
 - **Environment Awareness**: controls whether maids notice nearby deaths, player injuries, their own injuries / burning / drowning, and creatures they kill themselves
+- **Overhearing Player Chat**: on by default; configure the hearing range and probabilities
+- **Pause and Resume Automatic Chat**: on by default; maids can choose to stay quiet for a while
 
 In the "Maid Inter-Chat" section:
 

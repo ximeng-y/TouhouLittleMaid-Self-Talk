@@ -11,12 +11,14 @@ A mod that adds **self-talk / welcome greetings / maid-to-maid chats** to [Touho
 - **Maid-to-maid chat**: A maid will randomly strike up a conversation with maids near her
 - **No persona, no talking**: Maids without a persona never trigger, avoiding out-of-character replies and unpredictable token cost
 - **Structured persona**: The persona page supports whole persona and structured persona modes; the structured mode has four sections (identity, personality, background, hobbies) and can selectively inject persona sections as the situation requires
-- **Context control**: The number of self-talk entries kept in context is configurable; once the limit is exceeded, earlier self-talk entries are dropped and only the latest one remains. Player-initiated chat history with the maid is unaffected
+- **Context control**: You can set how many self-talk entries the maid refers to. Once the limit is exceeded, she only refers to the latest one. Earlier entries remain visible in chat, and player-initiated chat history with the maid is unaffected
 - **Random in-game context**: When triggering self-talk, a few pieces of context such as current position, nearby entities, and equipment are randomly injected to keep self-talk varied
 - **Environment awareness**: Maids notice nearby deaths, player injuries, their own injuries / burning / drowning, and their own shrine revivals and kills, and bring them into the next self-talk or inter-chat
+- **Overhearing player chat**: Maids may remember what nearby players said and bring it up in later chats
 - **Custom Prompt**: Customize the prompts used for self-talk / maid-to-maid chats for your own maids; supports both an all-maids setting and independent per-maid settings
 - **Tool calls**: Off by default. When enabled, maids may switch states, fetch environment info, etc. on their own during self-talk / maid-to-maid chats. **Incurs extra token cost**
-- **Per-player switch**: Each player can turn off self-talk for an individual maid; the host controls the master switch (on a dedicated server this requires editing the config file)
+- **Pause and resume automatic chat**: Maids can use tools to stay quiet for a while and resume early. They can still reply to their owner while paused
+- **Per-player switch**: Each player can turn off self-talk / inter-chat for an individual maid; hosts and server administrators can control the master switch in Server Settings
 - **Trigger cooldown**: A configurable random interval range between triggers
 - **Quiet while sleeping**: Allows maids to stay quiet while sleeping — self-talk and inter-chat won't trigger while they sleep
 - **Visible in chat**: Self-talk and maid-to-maid chats are visible to nearby players (even if they are not the maid's owner)
@@ -38,12 +40,14 @@ A mod that adds **self-talk / welcome greetings / maid-to-maid chats** to [Touho
 
 ### Configuration
 
-Maid Settings → Server Settings:
+Administrators can configure global settings in Maid Settings → Server Settings:
 
 - **State 1 / State 2**: enable switch, min/max trigger interval (seconds, typed input with range validation), player radius, and self-talk keep count for owner online / offline
 - **Welcome**: the greeting trigger window after the owner logs in
 - **Tool Calls**: off by default; when on, maids may call tools during self-talk / inter-chat
 - **Environment Awareness**: controls whether maids notice nearby deaths, player injuries, their own injuries / burning / drowning, and creatures they kill themselves
+- **Overhearing Player Chat**: on by default; configure the hearing range and probabilities
+- **Pause and Resume Automatic Chat**: on by default; maids can choose to stay quiet for a while
 
 In the "Maid Inter-Chat" section:
 
